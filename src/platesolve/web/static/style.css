@@ -68,7 +68,8 @@ button, input, select { font: inherit; color: inherit; }
 #dial .ring { fill: none; stroke: var(--line); stroke-width: .6; }
 #dial .horizon { fill: var(--sky-2); stroke: var(--ink-2); stroke-width: 1; }
 #dial .tick { stroke: var(--line); stroke-width: .6; }
-#dial .compass { fill: var(--ink-2); font-size: 9px; text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+#dial .compass { fill: var(--ink-2); font-size: 9px; text-anchor: middle; dominant-baseline: central; font-weight: 600;
+  paint-order: stroke; stroke: var(--sky); stroke-width: 3px; stroke-linejoin: round; }
 #dial .compass-n { fill: var(--ink); }
 #dial .alt-label { fill: var(--ink-2); font-size: 5.5px; }
 #dial .camera { fill: none; stroke: var(--brass); stroke-width: 1.6; }

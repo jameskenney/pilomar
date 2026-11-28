@@ -315,7 +315,7 @@ class PlateSolveService:
         dsos = [t for t in Catalog(root).all()
                 if (t.magnitude is not None and t.magnitude <= 10.0) or t.id.startswith("m")]
         out = Path(self.cfg["data_dir"]) / "annotated" / (Path(image).stem + ".annotated.jpg")
-        title = f"{target.id.upper()} {target.name}" if target else Path(image).name
+        title = ann._label(target.id, target.name) if target else Path(image).name
         try:
             res = ann.annotate(image, sol, out, stars=stars, dsos=dsos, target=target, when=when, title=title)
         except ValueError as e:

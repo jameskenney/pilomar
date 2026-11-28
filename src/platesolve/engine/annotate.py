@@ -103,6 +103,18 @@ def _direction(sol: PlateSolution, d_ra: float, d_dec: float) -> tuple[float, fl
     return dx / n, dy / n
 
 
+def _squash(text: str) -> str:
+    return "".join(ch for ch in str(text).lower() if ch.isalnum())
+
+
+def _label(ident: str, name: str | None) -> str:
+    """'M57 The Ring Nebula', but 'NGC6791' rather than 'NGC6791 Ngc6791'."""
+    label = str(ident).upper()
+    if name and _squash(name) != _squash(ident):
+        label += f" {name}"
+    return label
+
+
 def annotate(image: str | Path, sol: PlateSolution, out: str | Path, *, stars=None,
              dsos=None, target=None, when: datetime | None = None, star_limit: int = 150,
              title: str = "") -> dict:
@@ -122,6 +134,8 @@ def annotate(image: str | Path, sol: PlateSolution, out: str | Path, *, stars=No
     font = cv2.FONT_HERSHEY_SIMPLEX
 
     def text(s, x, y, colour, scale=fs, thick=th):
+        # OpenCV's Hershey fonts only draw ASCII: '°' came out as '??'.
+        s = s.replace("°", "d").encode("ascii", "ignore").decode("ascii")
         cv2.putText(img, s, (int(x), int(y)), font, scale, (0, 0, 0), thick + 2, cv2.LINE_AA)
         cv2.putText(img, s, (int(x), int(y)), font, scale, colour, thick, cv2.LINE_AA)
 
@@ -165,7 +179,7 @@ def annotate(image: str | Path, sol: PlateSolution, out: str | Path, *, stars=No
         if t.size_deg:
             r_px = max(r_px, t.size_deg * 3600 / sol.scale_arcsec / 2)
         cv2.circle(img, (int(p[0]), int(p[1])), int(r_px), ORANGE, th, cv2.LINE_AA)
-        label = t.id.upper() + (f" {t.name}" if t.name else "")
+        label = _label(t.id, t.name)
         text(label, p[0] + r_px * 0.75, p[1] + r_px * 0.75 + 14 * u, ORANGE, fs * 1.1)
         summary["dsos"].append(t.id)
 

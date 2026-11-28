@@ -93,11 +93,6 @@ function drawDialFrame() {
     const [x1, y1] = xy(az, 0), [x2, y2] = xy(az, 6);
     el("line", { x1, y1, x2, y2, class: "tick" }, svg);
   }
-  [["N", 0], ["E", 90], ["S", 180], ["W", 270]].forEach(([n, az]) => {
-    const [x, y] = xy(az, -12);
-    const t = el("text", { x, y, class: "compass" + (n === "N" ? " compass-n" : "") }, svg);
-    t.textContent = n;
-  });
   markers.sun = el("circle", { r: 4, class: "sun", visibility: "hidden" }, svg);
   markers.moon = el("circle", { r: 3.2, class: "moon", visibility: "hidden" }, svg);
   markers.target = el("circle", { r: 5.5, class: "target", visibility: "hidden" }, svg);
@@ -107,6 +102,13 @@ function drawDialFrame() {
   markers.field = el("rect", { class: "field" }, markers.cam);
   el("circle", { r: 3.2, class: "camera" }, markers.cam);
   el("circle", { r: 1, class: "camera-dot" }, markers.cam);
+  // Compass letters last, so they sit on top of the camera's field box.
+  [["N", 0], ["E", 90], ["S", 180], ["W", 270]].forEach(([n, az]) => {
+    // Fixed radius outside the horizon ring, clear of the camera box drawn at the horizon.
+    const a = az * Math.PI / 180, x = 121 * Math.sin(a), y = -121 * Math.cos(a);
+    const t = el("text", { x, y, class: "compass" + (n === "N" ? " compass-n" : "") }, svg);
+    t.textContent = n;
+  });
 }
 
 function place(m, az, alt) {
