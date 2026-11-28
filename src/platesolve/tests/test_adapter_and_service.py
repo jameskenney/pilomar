@@ -1,0 +1,271 @@
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[2]
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from platesolve import pilomar_adapter as hooks  # noqa: E402
+from platesolve.jobs import Cancelled, Gate, JobRunner  # noqa: E402
+from platesolve.pilomar_adapter import PilomarAdapter  # noqa: E402
+from platesolve.service import NeedsConfirmation, PlateSolveService  # noqa: E402
+from platesolve.tests.fake_pilomar_globals import FakeSolver, make_globals  # noqa: E402
+
+POLARIS = "37.95 89.264"   # Always about 35° up from Oklahoma, far from the Sun.
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.g = make_globals(self.root)
+        cfgdir = self.root / "data" / "platesolve"
+        cfgdir.mkdir(parents=True)
+        (cfgdir / "config.json").write_text(json.dumps({"centering": {"settle_s": 0}}))
+        self.adapter = PilomarAdapter(self.g)
+        self.service = PlateSolveService(self.adapter)
+        cam = self.g["CameraInUse"]
+        self.service.make_solver = lambda cfg, workdir: FakeSolver(cam)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class AdapterTest(Base):
+    def test_radec_definition_is_accepted_by_pilomar(self):
+        for ra, dec in [(10.6847, 41.2690), (83.8221, -5.3911), (359.99999, -0.5), (0.0, 0.0),
+                        (201.365, -43.019), (37.95, 89.264)]:
+            line = PilomarAdapter.radec_definition(ra, dec, "M 31/test")
+            t = self.g["RadecObject"](prechosen=line)
+            self.assertAlmostEqual(t.dec, dec, places=3, msg=line)
+            d_ra = (t.ra - ra + 180) % 360 - 180
+            self.assertAlmostEqual(d_ra, 0, places=2, msg=line)
+            self.assertEqual(line.split()[8], "m_31_test")
+
+    def test_camera_command_uses_our_exposure_and_gain(self):
+        cmd = self.adapter.camera_command(2.5, 8)
+        self.assertIn("--shutter 2500000", cmd)
+        self.assertIn("--analoggain 8", cmd)
+        self.g["Parameters"]._CameraTrackingCommand = "rpicam-still --analoggain 16.0 --shutter {&shutter}"
+        self.assertIn("--analoggain 4", self.adapter.camera_command(1, 4))
+        self.assertNotIn("16.0", self.adapter.camera_command(1, 4))
+
+    def test_tune_waits_for_acknowledgement_and_keeps_logical_position(self):
+        before = self.adapter.position()
+        self.assertTrue(self.adapter.tune_steps(1067, -534, timeout_s=5))
+        self.assertEqual(self.adapter.position(), before)
+        self.assertAlmostEqual(self.g["_sky"].tune_az, 1.0, places=2)
+        self.assertAlmostEqual(self.g["_sky"].tune_alt, -0.5, places=2)
+        self.assertGreaterEqual(type(self.g["DriftTracker"]).resets, 1)
+
+    def test_tune_not_acknowledged_returns_false(self):
+        self.g["MotorControls"][0].never_ack = True
+        self.assertFalse(self.adapter.tune_steps(100, 0, timeout_s=0.5))
+
+    def test_no_moves_when_pilomar_needs_restart(self):
+        self.g["Parameters"].RequireRestart = True
+        with self.assertRaises(RuntimeError):
+            self.adapter.tune_steps(10, 0)
+        with self.assertRaises(RuntimeError):
+            self.adapter.goto_current()
+
+    def test_set_home_location_uses_pilomar_format(self):
+        lat, lon = self.adapter.set_home_location(35.4581, -97.3903, "GPS test")
+        p = self.g["Parameters"]
+        self.assertEqual((p.HomeLat, p.HomeLon), ("35.4581 N", "97.3903 W"))
+        self.assertEqual(p.evaluated, 1)
+        self.assertIn("GPS test", p.LocationList)
+        self.assertEqual(self.g["ObsSession"].Target.home_set, 1)
+
+    def test_missing_pilomar_piece_gives_clear_error(self):
+        del self.g["GoToTarget"]
+        with self.assertRaisesRegex(RuntimeError, "GoToTarget"):
+            self.adapter.goto_current()
+
+
+class ServiceTest(Base):
+    def test_select_asks_before_leaving_a_session_with_pictures(self):
+        self.g["_images"] = "light=12"
+        with self.assertRaises(NeedsConfirmation):
+            self.service.select("m31")
+        self.assertEqual(self.g["_folders"], [])
+        self.service.select("m31", session_complete=True)
+        self.assertEqual(self.g["_folders"], ["m31"])
+        self.assertEqual(self.g["ObsSession"].Target.Name, "m31")
+
+    def test_sun_cannot_be_selected(self):
+        with self.assertRaisesRegex(RuntimeError, "Sun"):
+            self.service.select("sun")
+
+    def test_goto_and_centre_removes_the_mount_error(self):
+        res = self.service.goto(name=POLARIS, centre=True)
+        self.assertTrue(res["centre"]["success"], res)
+        self.assertLess(res["centre"]["final_error_deg"], 0.1)
+        sky = self.g["_sky"]
+        # The Tune moves cancelled the fixed error...
+        self.assertAlmostEqual(sky.tune_az, -sky.err_az, delta=0.15)
+        self.assertAlmostEqual(sky.tune_alt, -sky.err_alt, delta=0.1)
+        # ...without touching Pi-lomar's logical position.
+        t = self.g["ObsSession"].Target
+        az, alt = t.AzAltDegrees()
+        self.assertAlmostEqual(self.adapter.position()[1], alt, delta=0.2)
+        self.assertIsNotNone(self.service.last_solution)
+
+    def test_capture_and_solve_reports_the_error(self):
+        self.service.goto(name=POLARIS, centre=False)
+        out = self.service.capture_and_solve(annotate=False)
+        err = out["error"]
+        self.assertAlmostEqual(err["separation_deg"], 0.6, delta=0.35)
+        saved = Path(self.service.cfg["data_dir"]) / "solutions"
+        self.assertTrue(any(saved.iterdir()))
+
+    def test_solve_last_finds_the_newest_picture(self):
+        self.service.goto(name=POLARIS, centre=False)
+        self.adapter.capture(1.0, 8.0)
+        newest = self.service.newest_picture()
+        self.assertIsNotNone(newest)
+        out = self.service.solve_last(annotate=False)
+        self.assertEqual(out["image"], str(newest))
+
+    def test_nudge_is_limited(self):
+        with self.assertRaises(RuntimeError):
+            self.service.nudge(d_az_deg=20)
+        r = self.service.nudge(d_az_deg=1.0)
+        self.assertEqual(r["az_steps"], 1067)
+
+    def test_stop_during_observation_presses_x(self):
+        Path(self.g["ObservationRunningFile"]).write_text("running")
+        msg = self.service.stop()
+        self.assertIn("observation", msg.lower())
+        hooks._service = self.service
+        try:
+            self.assertEqual(hooks.remote_keypress(""), "x")
+            self.assertEqual(hooks.remote_keypress(""), "")
+            self.assertEqual(hooks.remote_keypress("t"), "t")  # Real keys always win.
+        finally:
+            hooks._service = None
+
+    def test_status_has_the_essentials(self):
+        st = self.service.status()
+        for key in ("az_deg", "alt_deg", "target", "busy", "camera_enabled", "sun", "moon"):
+            self.assertIn(key, st)
+        json.dumps(st, default=str)
+
+    def test_auto_centre_setting_is_saved(self):
+        self.service.set_auto_centre(True)
+        saved = json.loads(Path(self.service.cfg["_config_file"]).read_text())
+        self.assertTrue(saved["pilomar"]["auto_centre_after_goto"])
+        self.assertEqual(saved["centering"]["settle_s"], 0)  # Other settings kept.
+
+
+class HookTest(Base):
+    def test_install_adds_menu_last_and_attach_shares_the_telescope(self):
+        made = {}
+
+        class FakeMenu:
+            def __init__(self, options, title, titlefg=None, titlebg=None):
+                made["options"], made["title"] = options, title
+                self.PreCall = self.PostCall = None
+        self.g["proceduremenu"] = FakeMenu
+        self.g["MainMenuOptions"] = {"SelectTarget": {"label": "Select target", "call": None},
+                                     "GotoTarget": {"label": "GOTO target", "call": None},
+                                     "DevMenu": {"label": "Development tools", "call": None}}
+        hooks.install(self.g)
+        try:
+            keys = list(self.g["MainMenuOptions"])
+            self.assertEqual(keys[-1], "PlateSolveMenu")
+            self.assertEqual(keys[:-1], ["SelectTarget", "GotoTarget", "DevMenu"])
+            self.assertEqual(made["title"], "Plate solve tools")
+            self.assertIn("postcall", self.g["MainMenuOptions"]["GotoTarget"])
+            main = FakeMenu({}, "Pilomar main menu")
+            hooks.attach(main)
+            main.PreCall()
+            self.assertEqual(hooks._service.gate.owner, "terminal")
+            main.PostCall()
+            self.assertIsNone(hooks._service.gate.owner)
+        finally:
+            hooks._service = None
+
+    def test_install_never_stops_pilomar_starting(self):
+        bad = {"MainMenuOptions": {}}  # Almost nothing there.
+        hooks.install(bad)             # Must not raise.
+        self.assertIsNone(hooks._service)
+
+
+class GateAndJobsTest(unittest.TestCase):
+    def test_one_job_at_a_time_and_terminal_waits(self):
+        gate = Gate()
+        runner = JobRunner(gate)
+        started, release = threading.Event(), threading.Event()
+
+        def slow(job):
+            started.set()
+            print("working")
+            release.wait(5)
+            return 42
+        job = runner.start("slow", slow)
+        self.assertTrue(started.wait(2))
+        with self.assertRaisesRegex(RuntimeError, "Busy"):
+            runner.start("second", slow)
+        self.assertFalse(gate.try_acquire("terminal"))
+        waited = []
+        t = threading.Thread(target=lambda: (gate.acquire("terminal", waiting=waited.append, poll_s=0.05),
+                                             gate.release()))
+        t.start()
+        time.sleep(0.2)
+        release.set()
+        t.join(3)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(waited)
+        self.assertTrue(runner.wait(2))
+        self.assertEqual(job.state, "done")
+        self.assertEqual(job.result, 42)
+        self.assertTrue(any("working" in line for line in job.log))
+
+    def test_terminal_busy_blocks_web_jobs(self):
+        gate = Gate()
+        runner = JobRunner(gate)
+        gate.acquire("terminal")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "terminal"):
+                runner.start("x", lambda job: None)
+        finally:
+            gate.release()
+
+    def test_cancel(self):
+        from platesolve.jobs import cancellable_sleep
+        runner = JobRunner(Gate())
+        job = runner.start("sleepy", lambda job: cancellable_sleep(job)(30))
+        time.sleep(0.1)
+        self.assertTrue(runner.cancel())
+        self.assertTrue(runner.wait(3))
+        self.assertEqual(job.state, "cancelled")
+
+    def test_failure_is_reported_not_raised(self):
+        runner = JobRunner(Gate())
+
+        def boom(job):
+            raise RuntimeError("plate solve failed: clouds")
+        job = runner.start("boom", boom)
+        runner.wait(3)
+        self.assertEqual(job.state, "failed")
+        self.assertIn("clouds", job.message)
+
+    def test_release_by_another_thread_is_ignored(self):
+        gate = Gate()
+        gate.acquire("terminal")
+        t = threading.Thread(target=gate.release)
+        t.start()
+        t.join()
+        self.assertEqual(gate.owner, "terminal")
+        gate.release()
+        self.assertIsNone(gate.owner)
+
+
+if __name__ == "__main__":
+    unittest.main()

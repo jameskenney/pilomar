@@ -17265,6 +17265,7 @@ def ObservationRun(batchmode=False):
             keypress = Keyboard.Check().lower() # Non-blocking scan for keyboard input. 
         else:
             keypress = "" # Don't check keyboard this time round.
+        if PlateSolveHooks: keypress = PlateSolveHooks.remote_keypress(keypress) # Keys pressed on the plate solving web page (eg 'x' to stop).
         if keypress != "": # Some keyboard input detected. 
             if ord(keypress) == 410: pass # Ignore the 410 character, it is associated with screen resizing.
         if keypress == "?" and Parameters.DebugMode: # Show commands available.
@@ -20163,8 +20164,17 @@ MainMenuOptions = {
     'DevMenu':                {'label':'Development tools',         'call':DevMenu}
 }
 
+# Plate solving tools (src/platesolve): adds 'Plate solve tools' as the last main menu option.
+try:
+    import platesolve.pilomar_adapter as PlateSolveHooks
+    PlateSolveHooks.install(globals())
+except Exception as e: # Pi-lomar must always start, with or without plate solving.
+    PlateSolveHooks = None
+    MainLog.Log("Plate solving tools not loaded:",e,level='warning',terminal=True)
+
 ProgramStatus() # Show current situation of the telescope and target at startup.
 MainMenu = proceduremenu(MainMenuOptions,'Pilomar main menu',titlefg=MENU_TITLE_FG,titlebg=MENU_TITLE_BG)
+if PlateSolveHooks: PlateSolveHooks.attach(MainMenu) # Terminal and web page take turns with the telescope.
 
 # Run main menu.
 if ui_mode in ['term']: # Use TERMINAL user interface.
@@ -20180,6 +20190,7 @@ else:
 
 # Cleanup.
 MainLog.Log("MAIN: CLOSING",terminal=False)
+if PlateSolveHooks: PlateSolveHooks.shutdown() # Let any web page job finish, then stop the web page and GPS.
 
 FlagObservationEnd() # Make sure that any observation is stopped. This prevents further trajectories being sent to the microcontroller.
 
