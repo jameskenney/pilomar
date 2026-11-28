@@ -1,0 +1,170 @@
+/* Pi-lomar web page.
+   Dusk palette by default; "Night" switches everything to dim red so it
+   doesn't spoil dark-adapted eyes. Asap is served from Pi-lomar's own fonts
+   folder, so nothing is fetched from the internet. */
+
+@font-face { font-family: "Asap"; src: url("/fonts/Asap-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Asap"; src: url("/fonts/Asap-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Asap"; src: url("/fonts/Asap-SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Asap"; src: url("/fonts/Asap-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }
+
+:root {
+  --sky: #0e1a2b;        /* page: deep evening blue */
+  --sky-2: #13233a;      /* raised surfaces */
+  --line: #2a3e5a;       /* rules, rings */
+  --ink: #d8e1ec;        /* text */
+  --ink-2: #8496ae;      /* secondary text */
+  --brass: #c9a45c;      /* actions: telescope brass */
+  --brass-ink: #1a1408;
+  --target: #7fb59a;     /* target marker, success */
+  --solve: #8fb3ff;      /* plate-solve marker */
+  --sun: #e0a458;
+  --stop: #d9665b;
+  --radius: 10px;
+  --gap: 1rem;
+  font-family: "Asap", "Ubuntu", "Segoe UI", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--sky);
+  font-variant-numeric: tabular-nums;
+}
+
+html.night {
+  --sky: #0d0302; --sky-2: #180605; --line: #4a1510; --ink: #e2584a; --ink-2: #9b3226;
+  --brass: #b8352a; --brass-ink: #0d0302; --target: #e2584a; --solve: #ff7a66;
+  --sun: #ff7a66; --stop: #ff4a36;
+}
+html.night img { filter: grayscale(1) sepia(1) saturate(6) hue-rotate(-50deg) brightness(.55); }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; padding-bottom: 5.5rem; }
+h1, h2, p { margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+
+/* ---- top bar ---- */
+.bar { display: flex; align-items: center; gap: var(--gap); padding: .75rem 1.25rem; border-bottom: 1px solid var(--line); }
+.wordmark { font-size: 1.35rem; font-weight: 700; letter-spacing: -.01em; }
+.views { display: flex; gap: .25rem; margin-left: .5rem; }
+.view-btn, .night-btn { background: none; border: 1px solid transparent; border-radius: 999px; padding: .3rem .85rem; color: var(--ink-2); cursor: pointer; }
+.view-btn[aria-pressed="true"] { color: var(--ink); border-color: var(--line); }
+.night-btn { margin-left: auto; display: inline-flex; align-items: center; gap: .45rem; border-color: var(--line); }
+.night-dot { width: .7rem; height: .7rem; border-radius: 50%; background: #b8352a; }
+.night-btn[aria-pressed="true"] { color: var(--ink); }
+
+/* ---- sky view layout ---- */
+.sky-view { display: grid; gap: 1.5rem; padding: 1.25rem; max-width: 1200px; margin: 0 auto;
+  grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) {
+  .sky-view { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); grid-template-areas: "dial controls" "activity activity"; }
+  .dial-wrap { grid-area: dial; } .controls { grid-area: controls; } .activity { grid-area: activity; }
+}
+
+/* ---- the dial: the one bold thing ---- */
+.dial-wrap { display: flex; flex-direction: column; align-items: center; gap: .75rem; }
+#dial { width: min(100%, 480px); aspect-ratio: 1; display: block; }
+#dial .ring { fill: none; stroke: var(--line); stroke-width: .6; }
+#dial .horizon { fill: var(--sky-2); stroke: var(--ink-2); stroke-width: 1; }
+#dial .tick { stroke: var(--line); stroke-width: .6; }
+#dial .compass { fill: var(--ink-2); font-size: 9px; text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+#dial .compass-n { fill: var(--ink); }
+#dial .alt-label { fill: var(--ink-2); font-size: 5.5px; }
+#dial .camera { fill: none; stroke: var(--brass); stroke-width: 1.6; }
+#dial .camera-dot { fill: var(--brass); }
+#dial .field { fill: var(--brass); fill-opacity: .12; stroke: var(--brass); stroke-opacity: .5; stroke-width: .6; }
+#dial .target { fill: none; stroke: var(--target); stroke-width: 1.2; }
+#dial .solve { fill: var(--solve); }
+#dial .solve-line { stroke: var(--solve); stroke-width: .8; stroke-dasharray: 2 1.5; }
+#dial .moon { fill: var(--ink); fill-opacity: .85; }
+#dial .sun { fill: var(--sun); }
+#dial .cam { transition: transform .9s ease; }
+@media (prefers-reduced-motion: reduce) { #dial * { transition: none !important; } }
+
+.readout { text-align: center; }
+.pointing { font-size: 2rem; font-weight: 600; letter-spacing: -.02em; }
+.pointing .unit { font-size: 1rem; font-weight: 400; color: var(--ink-2); margin: 0 .9rem 0 .1rem; }
+.target-line { color: var(--ink-2); }
+.busy-line { color: var(--sun); margin-top: .25rem; }
+.legend { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: .35rem 1rem; padding: 0; margin: 0; color: var(--ink-2); font-size: .85rem; }
+.legend li { display: inline-flex; align-items: center; gap: .35rem; }
+.key { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; }
+.key-camera { border: 2px solid var(--brass); }
+.key-target { border: 2px solid var(--target); }
+.key-solve { background: var(--solve); }
+.key-moon { background: var(--ink); }
+.key-sun { background: var(--sun); }
+
+/* ---- controls ---- */
+.controls { display: flex; flex-direction: column; gap: 1.25rem; }
+label { display: block; color: var(--ink-2); font-size: .9rem; margin-bottom: .3rem; }
+label.check { display: flex; gap: .5rem; align-items: flex-start; margin: .5rem 0 0; }
+label.check input { margin-top: .25rem; accent-color: var(--brass); }
+.goto-row { display: flex; gap: .5rem; }
+input:not([type]), input[inputmode] { flex: 1; min-width: 0; background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .8rem; }
+select { background: var(--sky-2); border: 1px solid var(--line); border-radius: 6px; padding: .1rem .3rem; }
+button { background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem 1rem; cursor: pointer; text-align: left; }
+button:hover { border-color: var(--ink-2); }
+button.primary { background: var(--brass); border-color: var(--brass); color: var(--brass-ink); font-weight: 600; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.goto-row button { text-align: center; padding-inline: 1.4rem; }
+.actions { display: grid; gap: .5rem; }
+
+.nudge { border-top: 1px solid var(--line); padding-top: 1rem; }
+.nudge-title { display: flex; align-items: center; gap: .5rem; margin-bottom: .6rem; }
+.pad { display: grid; grid-template-columns: repeat(3, 3.2rem); grid-template-rows: repeat(3, 3.2rem); gap: .3rem; }
+.pad button { text-align: center; padding: 0; font-size: 1.1rem; }
+.n-up { grid-column: 2; grid-row: 1; } .n-left { grid-column: 1; grid-row: 2; }
+.n-right { grid-column: 3; grid-row: 2; } .n-down { grid-column: 2; grid-row: 3; }
+.hint { color: var(--ink-2); font-size: .85rem; margin-top: .4rem; }
+
+.more { border-top: 1px solid var(--line); padding-top: .8rem; }
+.more summary { cursor: pointer; color: var(--ink-2); }
+.more-body { display: grid; gap: .4rem; margin-top: .8rem; }
+.more-body .hint { margin: -.1rem 0 .5rem; }
+
+.obs-keys { border: 1px solid var(--target); border-radius: var(--radius); padding: .8rem; display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
+.obs-keys p { grid-column: 1 / -1; color: var(--target); font-weight: 600; }
+
+/* ---- activity ---- */
+.activity { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) { .activity { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
+.job h2 { font-size: 1.1rem; font-weight: 600; }
+.job-message { color: var(--ink-2); min-height: 1.4em; }
+.job-message.failed { color: var(--stop); }
+.job-message.done { color: var(--target); }
+.job-log { list-style: none; margin: .6rem 0 0; padding: .6rem .8rem; max-height: 18rem; overflow: auto; border-left: 2px solid var(--line);
+  font-size: .82rem; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; display: flex; flex-direction: column-reverse; }
+.solved { margin: 0; }
+.solved img { width: 100%; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
+.solved figcaption { color: var(--ink-2); font-size: .88rem; margin-top: .4rem; }
+
+/* ---- pictures ---- */
+.pictures-view { padding: 1.25rem; max-width: 1200px; margin: 0 auto; }
+.sessions { display: flex; gap: .5rem; overflow-x: auto; padding-bottom: .75rem; }
+.sessions button { flex: 0 0 auto; }
+.sessions button[aria-pressed="true"] { border-color: var(--brass); }
+.sessions small { display: block; color: var(--ink-2); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: .5rem; margin-top: .75rem; }
+.grid button { padding: 0; overflow: hidden; aspect-ratio: 4 / 3; background: #000; }
+.grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.empty { color: var(--ink-2); padding: 2rem 0; }
+
+dialog { background: var(--sky-2); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); max-width: min(92vw, 34rem); }
+dialog::backdrop { background: rgb(0 0 0 / .7); }
+.lightbox { max-width: 96vw; padding: .75rem; }
+.lightbox img { max-width: 92vw; max-height: 76vh; display: block; margin: 0 auto; }
+.lb-meta { color: var(--ink-2); font-size: .85rem; margin: .5rem 0; text-align: center; }
+.lb-nav, .confirm-row { display: flex; gap: .5rem; justify-content: center; margin-top: .75rem; }
+.confirm p { margin-bottom: .5rem; }
+
+/* ---- stop bar: always there ---- */
+.stopbar { position: fixed; inset: auto 0 0 0; display: flex; align-items: center; gap: 1rem; padding: .7rem 1.25rem calc(.7rem + env(safe-area-inset-bottom));
+  background: var(--sky); border-top: 1px solid var(--line); }
+.toast { flex: 1; color: var(--ink-2); font-size: .9rem; min-height: 1.3em; }
+.toast.bad { color: var(--stop); }
+.stop { background: var(--stop); border-color: var(--stop); color: #fff; font-weight: 700; padding: .75rem 2rem; text-align: center; }
+html.night .stop { color: var(--sky); }
+
+.credits { color: var(--ink-2); font-size: .78rem; text-align: center; padding: 1rem 1.25rem; max-width: 60ch; margin: 0 auto; }

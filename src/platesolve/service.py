@@ -159,6 +159,9 @@ class PlateSolveService:
             self._target = Target(t.id, t.name, cur.get("ra_deg", 0.0), cur.get("dec_deg", 0.0),
                                   kind="solar system")
         else:
+            if t.id == "coords":  # Typed co-ordinates: give the session folder a readable name.
+                t = Target(f"ra{t.ra_deg:.2f}_dec{t.dec_deg:+.2f}".replace(".", "p").replace("+", ""),
+                           t.name, t.ra_deg, t.dec_deg, source=t.source)
             self.adapter.set_target_radec(t.ra_deg, t.dec_deg, t.id)
             self._target = t
         print(f"Target: {t.id} {t.name}")

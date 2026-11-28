@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Pi-lomar</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <h1 class="wordmark">Pi-lomar</h1>
+    <nav class="views" aria-label="Views">
+      <button type="button" class="view-btn" data-view="sky" aria-pressed="true">Sky</button>
+      <button type="button" class="view-btn" data-view="pictures" aria-pressed="false">Pictures</button>
+    </nav>
+    <button type="button" id="night" class="night-btn" aria-pressed="false" title="Red night-vision mode">
+      <span class="night-dot" aria-hidden="true"></span>Night
+    </button>
+  </header>
+
+  <main id="view-sky" class="sky-view">
+    <section class="dial-wrap" aria-label="Where the telescope points">
+      <svg id="dial" viewBox="-120 -120 240 240" role="img" aria-labelledby="dial-title">
+        <title id="dial-title">Sky dial: horizon at the edge, overhead at the centre</title>
+      </svg>
+      <div class="readout">
+        <p class="pointing"><span id="pos-az">–</span><span class="unit">° az</span>
+          <span id="pos-alt">–</span><span class="unit">° alt</span></p>
+        <p id="target-line" class="target-line">No target</p>
+        <p id="busy-line" class="busy-line" hidden></p>
+      </div>
+      <ul class="legend" aria-label="Dial key">
+        <li><span class="key key-camera"></span>Camera</li>
+        <li><span class="key key-target"></span>Target</li>
+        <li><span class="key key-solve"></span>Last plate solve</li>
+        <li><span class="key key-moon"></span>Moon</li>
+        <li><span class="key key-sun"></span>Sun</li>
+      </ul>
+    </section>
+
+    <section class="controls" aria-label="Controls">
+      <form id="goto-form" class="goto-form" autocomplete="off">
+        <label for="target-input">Target</label>
+        <div class="goto-row">
+          <input id="target-input" name="target" placeholder="m31, ngc 7000, jupiter, 10.68 41.27"
+                 maxlength="80" spellcheck="false" autocapitalize="off">
+          <button type="submit" class="primary">GOTO</button>
+        </div>
+        <label class="check"><input type="checkbox" id="goto-centre" checked> Centre with a picture after the GOTO</label>
+      </form>
+
+      <div class="actions">
+        <button type="button" data-action="centre" class="primary">Centre on target</button>
+        <button type="button" data-action="capture">Take picture and solve</button>
+        <button type="button" data-action="solve-last">Solve newest picture</button>
+      </div>
+
+      <div class="nudge" aria-label="Nudge the view">
+        <p class="nudge-title">Nudge <select id="nudge-size" aria-label="Nudge size">
+          <option value="0.1">0.1°</option><option value="0.5" selected>0.5°</option>
+          <option value="2">2°</option></select></p>
+        <div class="pad">
+          <button type="button" class="n-up" data-nudge="0,1" aria-label="Up">▲</button>
+          <button type="button" class="n-left" data-nudge="-1,0" aria-label="Left (azimuth down)">◀</button>
+          <button type="button" class="n-right" data-nudge="1,0" aria-label="Right (azimuth up)">▶</button>
+          <button type="button" class="n-down" data-nudge="0,-1" aria-label="Down">▼</button>
+        </div>
+        <p class="hint">Tune moves: the camera turns, Pi-lomar's position stays the same.</p>
+      </div>
+
+      <details class="more">
+        <summary>Setup and calibration</summary>
+        <div class="more-body">
+          <button type="button" data-action="align">Startup alignment</button>
+          <p class="hint">Visits about 6 stars and fits the mount's fixed errors. 10–25 minutes.</p>
+          <button type="button" data-action="backlash">Measure gear slack</button>
+          <p class="hint">Point 30–60° up first. About 2 minutes.</p>
+          <label class="check"><input type="checkbox" id="auto-centre"> Centre automatically after the terminal's GOTO target</label>
+          <button type="button" data-action="home">Home motors</button>
+          <div id="gps-box" hidden>
+            <p id="gps-line" class="hint"></p>
+            <button type="button" data-action="gps-use">Use GPS as home location</button>
+          </div>
+        </div>
+      </details>
+
+      <div id="obs-keys" class="obs-keys" hidden>
+        <p>Observation running</p>
+        <button type="button" data-key="p">Preview picture</button>
+        <button type="button" data-key="t">Tracking on/off</button>
+        <button type="button" data-key="+">Longer exposure</button>
+        <button type="button" data-key="-">Shorter exposure</button>
+      </div>
+    </section>
+
+    <section class="activity" aria-label="Activity">
+      <div class="job">
+        <h2 id="job-title">Nothing running</h2>
+        <p id="job-message" class="job-message"></p>
+        <ol id="job-log" class="job-log" aria-live="polite"></ol>
+      </div>
+      <figure class="solved" id="solved" hidden>
+        <a id="solved-link" href="/solution-picture" target="_blank" rel="noopener">
+          <img id="solved-img" alt="Last plate-solved picture with stars and objects labelled">
+        </a>
+        <figcaption id="solved-caption"></figcaption>
+      </figure>
+    </section>
+  </main>
+
+  <main id="view-pictures" class="pictures-view" hidden>
+    <div id="sessions" class="sessions"></div>
+    <div id="session-pictures" class="grid"></div>
+  </main>
+
+  <dialog id="lightbox" class="lightbox">
+    <img id="lb-img" alt="">
+    <p id="lb-meta" class="lb-meta"></p>
+    <div class="lb-nav">
+      <button type="button" id="lb-prev">Previous</button>
+      <button type="button" id="lb-close">Close</button>
+      <button type="button" id="lb-next">Next</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm" class="confirm">
+    <p id="confirm-text"></p>
+    <div class="confirm-row">
+      <button type="button" id="confirm-no">Keep this session</button>
+      <button type="button" id="confirm-yes" class="primary">Session is complete</button>
+    </div>
+  </dialog>
+
+  <dialog id="pin" class="confirm">
+    <form method="dialog" id="pin-form">
+      <label for="pin-input">PIN to move the telescope</label>
+      <input id="pin-input" inputmode="numeric" autocomplete="off" maxlength="12">
+      <div class="confirm-row"><button value="cancel">Cancel</button><button value="ok" class="primary">Unlock</button></div>
+    </form>
+  </dialog>
+
+  <div class="stopbar">
+    <p id="toast" class="toast" role="status" aria-live="polite"></p>
+    <button type="button" id="stop" class="stop">Stop</button>
+  </div>
+
+  <footer class="credits">
+    Plate solving: pilomar-platesolve. Web page based on jabb1123's Pi-lomar web UI.
+    Pi-lomar by Short-bus. GPS support after tproffen's PiGPS.
+  </footer>
+</body>
+</html>

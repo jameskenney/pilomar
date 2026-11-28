@@ -1,0 +1,338 @@
+// Pi-lomar web page. No libraries: works with no internet at a dark site.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+};
+let pin = store.get("pilomar-pin") || "";
+let status = null;
+let busyNow = false;
+
+// ---------------------------------------------------------------- talking to Pi-lomar
+
+async function post(action, body = {}) {
+  const res = await fetch("/api/" + action, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Pilomar": "1", "X-Pilomar-Pin": pin },
+    body: JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* empty */ }
+  if (res.status === 401 && data.pin) {
+    const entered = await askPin();
+    if (entered === null) return null;
+    pin = entered; store.set("pilomar-pin", pin);
+    return post(action, body);
+  }
+  if (res.status === 409 && data.confirm === "session") {
+    if (await askConfirm(data.error)) return post(action, { ...body, session_complete: true });
+    toast("Kept the current session.");
+    return null;
+  }
+  if (!res.ok) { toast(data.error || ("Error " + res.status), true); return null; }
+  if (data.job) toast("Started: " + data.job.name);
+  else if (data.message) toast(data.message);
+  refresh();
+  return data;
+}
+
+function toast(text, bad = false) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.toggle("bad", bad);
+}
+
+function askConfirm(text) {
+  return new Promise((resolve) => {
+    const d = $("confirm");
+    $("confirm-text").textContent = text;
+    const done = (v) => { d.close(); $("confirm-yes").onclick = $("confirm-no").onclick = null; resolve(v); };
+    $("confirm-yes").onclick = () => done(true);
+    $("confirm-no").onclick = () => done(false);
+    d.showModal();
+  });
+}
+
+function askPin() {
+  return new Promise((resolve) => {
+    const d = $("pin");
+    $("pin-input").value = "";
+    d.onclose = () => { d.onclose = null; resolve(d.returnValue === "ok" ? $("pin-input").value : null); };
+    d.showModal();
+  });
+}
+
+// ---------------------------------------------------------------- the sky dial
+
+const SVG = "http://www.w3.org/2000/svg";
+function el(name, attrs, parent) {
+  const e = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+// Seen from above, like a map: north up, east right, horizon at the edge, overhead in the middle.
+function xy(az, alt) {
+  const r = (90 - Math.max(-5, Math.min(90, alt))) / 90 * 100;
+  const a = az * Math.PI / 180;
+  return [r * Math.sin(a), -r * Math.cos(a)];
+}
+
+let markers = {};
+function drawDialFrame() {
+  const svg = $("dial");
+  el("circle", { cx: 0, cy: 0, r: 100, class: "horizon" }, svg);
+  for (const alt of [30, 60]) {
+    el("circle", { cx: 0, cy: 0, r: (90 - alt) / 90 * 100, class: "ring" }, svg);
+    const t = el("text", { x: 2, y: -(90 - alt) / 90 * 100 - 1.5, class: "alt-label" }, svg);
+    t.textContent = alt + "°";
+  }
+  for (let az = 0; az < 360; az += 30) {
+    const [x1, y1] = xy(az, 0), [x2, y2] = xy(az, 6);
+    el("line", { x1, y1, x2, y2, class: "tick" }, svg);
+  }
+  [["N", 0], ["E", 90], ["S", 180], ["W", 270]].forEach(([n, az]) => {
+    const [x, y] = xy(az, -12);
+    const t = el("text", { x, y, class: "compass" + (n === "N" ? " compass-n" : "") }, svg);
+    t.textContent = n;
+  });
+  markers.sun = el("circle", { r: 4, class: "sun", visibility: "hidden" }, svg);
+  markers.moon = el("circle", { r: 3.2, class: "moon", visibility: "hidden" }, svg);
+  markers.target = el("circle", { r: 5.5, class: "target", visibility: "hidden" }, svg);
+  markers.solveLine = el("line", { class: "solve-line", visibility: "hidden" }, svg);
+  markers.solve = el("circle", { r: 1.8, class: "solve", visibility: "hidden" }, svg);
+  markers.cam = el("g", { class: "cam" }, svg);
+  markers.field = el("rect", { class: "field" }, markers.cam);
+  el("circle", { r: 3.2, class: "camera" }, markers.cam);
+  el("circle", { r: 1, class: "camera-dot" }, markers.cam);
+}
+
+function place(m, az, alt) {
+  if (az === undefined || alt === undefined || az === null || alt === null || alt < -5) {
+    m.setAttribute("visibility", "hidden"); return null;
+  }
+  const [x, y] = xy(az, alt);
+  m.setAttribute("cx", x); m.setAttribute("cy", y);
+  m.setAttribute("visibility", "visible");
+  return [x, y];
+}
+
+function drawDial(st) {
+  place(markers.sun, st.sun && st.sun.az_deg, st.sun && st.sun.alt_deg);
+  place(markers.moon, st.moon && st.moon.az_deg, st.moon && st.moon.alt_deg);
+  const t = st.target || {};
+  place(markers.target, t.az_deg, t.alt_deg);
+  if (st.az_deg !== undefined) {
+    const [x, y] = xy(st.az_deg, st.alt_deg);
+    markers.cam.style.transform = `translate(${x}px, ${y}px)`;
+    // Field of view: 22.7° x 17° for the 16 mm lens; drawn to the dial's scale.
+    const sol = st.last_solution && st.last_solution.solution;
+    const w = ((sol && sol.fov_width_deg) || 22.7) / 90 * 100, h = ((sol && sol.fov_height_deg) || 17) / 90 * 100;
+    const f = markers.field;
+    f.setAttribute("x", -w / 2); f.setAttribute("y", -h / 2); f.setAttribute("width", w); f.setAttribute("height", h);
+    f.setAttribute("rx", 1.5);
+    f.setAttribute("transform", `rotate(${st.az_deg})`);
+  }
+  const err = st.last_solution && st.last_solution.error;
+  const p = err ? place(markers.solve, err.actual_az, err.actual_alt) : place(markers.solve, null, null);
+  if (p && st.az_deg !== undefined) {
+    const [cx, cy] = xy(st.az_deg, st.alt_deg);
+    Object.entries({ x1: cx, y1: cy, x2: p[0], y2: p[1] }).forEach(([k, v]) => markers.solveLine.setAttribute(k, v));
+    markers.solveLine.setAttribute("visibility", "visible");
+  } else markers.solveLine.setAttribute("visibility", "hidden");
+}
+
+// ---------------------------------------------------------------- status
+
+function fmt(v, d = 2) { return (v === undefined || v === null) ? "–" : Number(v).toFixed(d); }
+
+function render(st) {
+  status = st;
+  $("pos-az").textContent = fmt(st.az_deg);
+  $("pos-alt").textContent = fmt(st.alt_deg);
+  const t = st.target;
+  let line = "No target";
+  if (t) {
+    line = "Target " + t.name;
+    if (t.alt_deg !== undefined) line += t.alt_deg > 0 ? `, ${fmt(t.alt_deg, 1)}° up` : ", below the horizon";
+  }
+  if (st.session_images) line += ". This session: " + st.session_images;
+  $("target-line").textContent = line;
+
+  const busy = st.busy;
+  busyNow = !!busy;
+  const bl = $("busy-line");
+  bl.hidden = !busy && !st.restart_required && st.camera_enabled !== false;
+  bl.textContent = st.restart_required ? "Pi-lomar needs a restart before it can move (settings were changed)."
+    : busy === "terminal" ? "Pi-lomar's terminal is in use. Controls here wait until it's back at the main menu."
+    : busy ? "Working: " + busy.replace(/^web: /, "")
+    : st.camera_enabled === false ? "Pi-lomar's camera is disabled: pictures will be simulated star fields." : "";
+  document.querySelectorAll("[data-action],[data-nudge],#goto-form button").forEach((b) => { b.disabled = busyNow; });
+
+  $("obs-keys").hidden = !st.observation_running;
+  $("auto-centre").checked = !!st.auto_centre;
+
+  const job = st.job;
+  if (job) {
+    $("job-title").textContent = job.name + (job.state === "running" ? "…" : "");
+    const m = $("job-message");
+    m.textContent = job.state === "running" ? "Running since " + job.started.slice(11, 19) + " UTC" : job.message;
+    m.className = "job-message " + job.state;
+    const log = $("job-log");
+    const lines = job.log.slice().reverse();
+    if (log.dataset.n !== String(job.log.length) || log.dataset.id !== String(job.id)) {
+      log.replaceChildren(...lines.map((l) => { const li = document.createElement("li"); li.textContent = l; return li; }));
+      log.dataset.n = job.log.length; log.dataset.id = job.id;
+    }
+  }
+
+  const ls = st.last_solution;
+  const fig = $("solved");
+  if (ls) {
+    fig.hidden = false;
+    const img = $("solved-img");
+    const src = "/solution-picture?t=" + encodeURIComponent(ls.time + (ls.annotated || ""));
+    if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+    const s = ls.solution || {};
+    let cap = `Solved ${ls.time.slice(11, 19)} UTC: centre RA ${fmt(s.ra_deg, 3)}°, Dec ${fmt(s.dec_deg, 3)}°, field ${fmt(s.fov_width_deg, 1)}° × ${fmt(s.fov_height_deg, 1)}°.`;
+    if (ls.error) cap += ` Off by ${fmt(ls.error.separation_deg, 3)}°.`;
+    $("solved-caption").textContent = cap;
+  } else fig.hidden = true;
+
+  if (st.gps) {
+    $("gps-box").hidden = false;
+    const g = st.gps;
+    $("gps-line").textContent = g.has_fix
+      ? `GPS fix: ${fmt(g.lat_deg, 4)}°, ${fmt(g.lon_deg, 4)}° from ${g.satellites ?? "?"} satellites` +
+        (g.clock_offset_s !== undefined && g.clock_offset_s !== null ? `. Pi clock is ${fmt(g.clock_offset_s, 1)} s off.` : ".")
+      : "GPS: waiting for a fix" + (g.error ? ` (${g.error})` : "");
+  }
+  drawDial(st);
+}
+
+let timer = null;
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (res.ok) render(await res.json());
+    else toast("Pi-lomar didn't answer (" + res.status + ")", true);
+  } catch (e) {
+    toast("Can't reach Pi-lomar. Is it still running?", true);
+  }
+  const running = status && status.job && status.job.state === "running";
+  timer = setTimeout(refresh, running ? 1000 : 3000);
+}
+
+// ---------------------------------------------------------------- pictures (after jabb1123's gallery)
+
+let lbList = [], lbIndex = 0;
+async function loadSessions() {
+  const res = await fetch("/api/pictures", { cache: "no-store" });
+  const list = res.ok ? await res.json() : [];
+  const box = $("sessions");
+  box.replaceChildren();
+  if (!list.length) {
+    const p = document.createElement("p"); p.className = "empty";
+    p.textContent = "No pictures yet. Take preview frames or begin an observation in Pi-lomar.";
+    box.appendChild(p); $("session-pictures").replaceChildren(); return;
+  }
+  list.forEach((s, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = s.campaign.replace(/_/g, " ");
+    const small = document.createElement("small");
+    small.textContent = s.session + ": " + Object.entries(s.folders).map(([k, v]) => (k ? k + " " : "") + v).join(", ");
+    b.appendChild(small);
+    b.onclick = () => { box.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", "false"));
+      b.setAttribute("aria-pressed", "true"); loadSession(s.dir); };
+    box.appendChild(b);
+    if (i === 0) b.click();
+  });
+}
+
+async function loadSession(dir) {
+  const res = await fetch("/api/session?dir=" + encodeURIComponent(dir), { cache: "no-store" });
+  lbList = res.ok ? await res.json() : [];
+  const grid = $("session-pictures");
+  grid.replaceChildren(...lbList.map((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.title = p.folder + "/" + p.name;
+    const img = document.createElement("img");
+    img.loading = "lazy"; img.alt = p.folder + " " + p.name;
+    img.src = "/thumb?path=" + encodeURIComponent(p.path);
+    b.appendChild(img);
+    b.onclick = () => openLightbox(i);
+    return b;
+  }));
+}
+
+function openLightbox(i) {
+  lbIndex = (i + lbList.length) % lbList.length;
+  const p = lbList[lbIndex];
+  $("lb-img").src = "/picture?path=" + encodeURIComponent(p.path);
+  $("lb-img").alt = p.name;
+  $("lb-meta").textContent = `${p.folder}/${p.name}, ${p.kb} KB, ${new Date(p.mtime * 1000).toLocaleString()}`;
+  if (!$("lightbox").open) $("lightbox").showModal();
+}
+
+// ---------------------------------------------------------------- wiring
+
+function setNight(on) {
+  document.documentElement.classList.toggle("night", on);
+  $("night").setAttribute("aria-pressed", String(on));
+  store.set("pilomar-night", on ? "1" : "0");
+}
+
+function showView(name) {
+  document.querySelectorAll(".view-btn").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === name)));
+  $("view-sky").hidden = name !== "sky";
+  $("view-pictures").hidden = name !== "pictures";
+  if (name === "pictures") loadSessions();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  drawDialFrame();
+  setNight(store.get("pilomar-night") === "1");
+  $("night").onclick = () => setNight(!document.documentElement.classList.contains("night"));
+  document.querySelectorAll(".view-btn").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
+
+  $("goto-form").onsubmit = (e) => {
+    e.preventDefault();
+    const target = $("target-input").value.trim();
+    if (!target) { toast("Type a target first, for example m31.", true); return; }
+    post("goto", { target, centre: $("goto-centre").checked });
+  };
+  const confirmFirst = { align: "Start the startup alignment? It visits about 6 targets (10–25 minutes).",
+                         backlash: "Measure gear slack now? The telescope should point 30–60° up.",
+                         home: "Move both motors to the home position?" };
+  document.querySelectorAll("[data-action]").forEach((b) => {
+    b.onclick = () => {
+      const a = b.dataset.action;
+      if (confirmFirst[a] && !window.confirm(confirmFirst[a])) return;
+      post(a, a === "align" ? { min_alt: 30 } : {});
+    };
+  });
+  document.querySelectorAll("[data-nudge]").forEach((b) => {
+    b.onclick = () => {
+      const [x, y] = b.dataset.nudge.split(",").map(Number);
+      const size = Number($("nudge-size").value);
+      post("nudge", { d_az: x * size, d_alt: y * size });
+    };
+  });
+  document.querySelectorAll("[data-key]").forEach((b) => { b.onclick = () => post("key", { key: b.dataset.key }); });
+  $("auto-centre").onchange = (e) => post("auto-centre", { on: e.target.checked });
+  $("stop").onclick = () => post("stop");
+
+  $("lb-prev").onclick = () => openLightbox(lbIndex - 1);
+  $("lb-next").onclick = () => openLightbox(lbIndex + 1);
+  $("lb-close").onclick = () => $("lightbox").close();
+  document.addEventListener("keydown", (e) => {
+    if (!$("lightbox").open) return;
+    if (e.key === "ArrowLeft") openLightbox(lbIndex - 1);
+    if (e.key === "ArrowRight") openLightbox(lbIndex + 1);
+  });
+  refresh();
+});

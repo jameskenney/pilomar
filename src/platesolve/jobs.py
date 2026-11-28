@@ -166,7 +166,7 @@ class JobRunner:
         """Who is using the telescope right now, or None."""
         return self.gate.owner
 
-    def start(self, name: str, func, *args, **kwargs) -> Job:
+    def start(self, name: str, func, /, *args, **kwargs) -> Job:
         """Start ``func(job, *args, **kwargs)`` in the background.
 
         Raises RuntimeError with a plain message if something else is running.
