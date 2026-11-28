@@ -116,6 +116,9 @@ class PilomarAdapter:
             if steps == 0:
                 continue
             m = self._motor(which)
+            if not getattr(m, "MotorConfigured", True):
+                # Pi-lomar would log an error and send nothing; say so instead of waiting.
+                raise RuntimeError(f"the {m.MotorName} motor isn't ready (no microcontroller link?)")
             self.log("platesolve: Tune", m.MotorName, steps, "steps")
             m.TunePosition(steps)
             moved.append(m)

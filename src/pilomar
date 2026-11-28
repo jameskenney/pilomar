@@ -1,2 +1,6 @@
-python3 pilomar.py
-
+#!/bin/bash
+# Start Pi-lomar from the folder this script is in, wherever it is called from.
+# A second copy (eg ~/pilomar-dev) then always uses its own data folder.
+# Idea from mhenman's fork: https://github.com/mhenman/pilomar (June 2024).
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+python3 pilomar.py "$@"

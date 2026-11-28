@@ -21,12 +21,15 @@ cooperative cancelling, and a per-job log.
 from __future__ import annotations
 
 import collections
-import io
+import re
 import sys
 import threading
 import time
 import traceback
 from datetime import datetime, timezone
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # Pi-lomar's terminal colours.
 
 
 class Cancelled(Exception):
@@ -105,11 +108,13 @@ class Job:
                 "log": list(self.log)[-200:]}
 
 
-class _ThreadRouter(io.TextIOBase):
+class _ThreadRouter:
     """Stand-in for sys.stdout: text printed by a web job goes to that job's log.
 
     Printing from any other thread (the terminal, Pi-lomar's own threads) goes
-    to the real stdout exactly as before.
+    to the real stdout exactly as before. Not an io.TextIOBase subclass on
+    purpose: that would answer isatty(), fileno() and encoding itself instead
+    of passing them through to the real terminal.
     """
 
     def __init__(self, real):
@@ -138,7 +143,13 @@ class _ThreadRouter(io.TextIOBase):
         except Exception:
             pass
 
-    def __getattr__(self, name):  # isatty(), fileno(), encoding... behave like the real stdout.
+    def isatty(self):
+        return self._real.isatty()
+
+    def fileno(self):
+        return self._real.fileno()
+
+    def __getattr__(self, name):  # encoding, buffer, errors... behave like the real stdout.
         return getattr(self._real, name)
 
 
@@ -222,6 +233,7 @@ class JobRunner:
             self.gate.release()
 
     def _log(self, job: Job, line: str):
+        line = _ANSI.sub("", line).replace("\r", "")
         stamp = datetime.now().strftime("%H:%M:%S")
         job.log.append(f"{stamp} {line}")
         if self.logger:

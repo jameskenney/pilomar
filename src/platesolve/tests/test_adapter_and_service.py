@@ -67,6 +67,12 @@ class AdapterTest(Base):
         self.g["MotorControls"][0].never_ack = True
         self.assertFalse(self.adapter.tune_steps(100, 0, timeout_s=0.5))
 
+    def test_unconfigured_motor_is_reported_not_waited_for(self):
+        self.g["MotorControls"][0].MotorConfigured = False
+        with self.assertRaisesRegex(RuntimeError, "isn't ready"):
+            self.adapter.tune_steps(100, 0, timeout_s=5)
+        self.assertEqual(self.g["MotorControls"][0].tunes, [])
+
     def test_no_moves_when_pilomar_needs_restart(self):
         self.g["Parameters"].RequireRestart = True
         with self.assertRaises(RuntimeError):
@@ -245,6 +251,32 @@ class GateAndJobsTest(unittest.TestCase):
         self.assertTrue(runner.cancel())
         self.assertTrue(runner.wait(3))
         self.assertEqual(job.state, "cancelled")
+
+    def test_job_output_is_routed_and_terminal_untouched(self):
+        import io
+        import sys as _sys
+        from platesolve import jobs as jobs_mod
+
+        class Tty(io.StringIO):
+            def isatty(self): return True
+            def fileno(self): return 1
+        real = Tty()
+        router = jobs_mod._ThreadRouter(real)
+        self.assertTrue(router.isatty())
+        self.assertEqual(router.fileno(), 1)
+        old = _sys.stdout
+        _sys.stdout = router
+        try:
+            runner = JobRunner(Gate())
+            job = runner.start("colours", lambda job: print("\x1b[33mGoToTarget: Done.\x1b[0m"))
+            runner.wait(3)
+            print("terminal text")
+        finally:
+            _sys.stdout = old
+        self.assertIn("GoToTarget: Done.", job.log[-1])
+        self.assertNotIn("\x1b", job.log[-1])
+        self.assertIn("terminal text", real.getvalue())
+        self.assertNotIn("GoToTarget", real.getvalue())
 
     def test_failure_is_reported_not_raised(self):
         runner = JobRunner(Gate())
