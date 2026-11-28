@@ -4337,9 +4337,19 @@ class folderhandler(attributemaster):
             Returns ------------------------------------------
             n/a
         """
+        # Only clean the part of the path below the image or project root. Cleaning the whole path
+        # removed the '-' from installs such as /home/pi/pilomar-dev or USB drives such as /media/pi/USB-DRIVE,
+        # so folders were created somewhere else. (Kgotso-Koete's fork found and fixed this a different way.)
+        foldername = str(foldername)
+        base = ''
+        for root in [str(getattr(self,'ImageRoot','')),str(self.ProjectRoot)]: # Longest (most specific) root first.
+            root = root.rstrip('/')
+            if root != '' and (foldername == root or foldername.startswith(root + '/')):
+                base, foldername = root, foldername[len(root):].lstrip('/')
+                break
         foldername = self.CleanFilename(foldername) # Remove dangerous characters.
         foldername = self.ToPathType(foldername) # Convert to Path object.
-        folderpath = self.JoinPath(self.ProjectRoot,foldername)
+        folderpath = self.JoinPath(base if base != '' else self.ProjectRoot,foldername)
         entry = {'path': str(folderpath),
                  'exists': self.PathExists(folderpath)}
         self.FolderList[key] = entry
