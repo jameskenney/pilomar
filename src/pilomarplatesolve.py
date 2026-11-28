@@ -35,6 +35,7 @@ from pilomarimage import pilomarimage
 from datetime import datetime, timedelta 
 from pilomartrig import AngleToHMS, AngleToDMS
 import math 
+import shlex # Safe quoting of filenames passed to the shell.
 import numpy as np
 import pandas 
 import json
@@ -43,6 +44,12 @@ class PlateSolver(attributemaster):
     """
     Wrapper for astrometry.net library to perform platesolving on images captured by pilomar telescope.
     """
+
+    # solve-field star detection settings that work well for each type of lens (see RunSolveField notes).
+    LENSPRESETS = {
+        '16mm': '--objs 120 --uniformize 120 --sigma 6', # Brightest 120 stars, spread evenly, weaker peaks allowed.
+        '50mm': '--objs 80 --uniformize 80 --sigma 8',   # Brightest 80 stars, spread evenly, stronger peaks only.
+    }
 
     def __init__(self,name,logger=None,pilomarsession=None,projectroot=None,parameterfile=None,filter_script='PrepForPlateSolving',script_source=None,debug=False):
         """
@@ -91,6 +98,7 @@ class PlateSolver(attributemaster):
         self.OrigImageFile = None # The original image file on disc.
         self.ExifData = {} # No EXIF data loaded.
         self.SolveSeconds = 0 # Elapsed seconds for calculating the solution.
+        self.LastError = None # Plain description of why the last solve failed (None if it worked).
 
     def LoadHipparcosDf(self):    
         """
@@ -160,13 +168,15 @@ class PlateSolver(attributemaster):
                       scale_low = None, # Optional
                       scale_high = None,
                       scale_units = "degwidth",
-                      #timeout: int = 120,
+                      timeout = 120, # Max seconds to allow solve-field to run. None = no limit.
                       hint_ra = None,    # --ra <deg> # Hint RA guess in degrees.
                       hint_dec = None, # --dec <deg> # Hint DEC guess in degrees.
-                      hint_radius = None # --radius <deg> # Radius of guess in degrees.
+                      hint_radius = None, # --radius <deg> # Radius of guess in degrees.
+                      preset = None # Name of a LENSPRESETS entry ('16mm','50mm') or None.
                       ):
         """
         Run astrometrynet's solve-field utility on the given image and return the path to the .wcs file.
+        Returns None if solve-field did not find a solution, with the reason in self.LastError.
 
         scale_low / scale_high are optional hints:
           - scale_units = 'degwidth' means image width in degrees
@@ -211,7 +221,12 @@ class PlateSolver(attributemaster):
 
         #cmd = "solve-field --overwrite --no-plots --downsample " + str(downsample)
         #cmd = "solve-field --overwrite --no-verify --downsample " + str(downsample)
+        image_path = Path(image_path)
+        self.LastError = None
         cmd = "solve-field --overwrite --no-plots --no-verify --downsample " + str(downsample)
+        if timeout is not None: # Ask solve-field to stop by itself first, the outer 'timeout' is the backstop.
+            cmd = "timeout --kill-after=10 " + str(int(timeout) + 5) + " " + cmd + " --cpulimit " + str(int(timeout))
+        if preset in self.LENSPRESETS: cmd += " " + self.LENSPRESETS[preset]
 
         # Add scale hints if provided
         if scale_low is not None and scale_high is not None:
@@ -223,24 +238,44 @@ class PlateSolver(attributemaster):
         if hint_dec is not None: cmd += " --dec " + str(hint_dec)
         if hint_radius is not None: cmd += " --radius " + str(hint_radius)
 
-        cmd += " " + str(image_path)
+        cmd += " " + shlex.quote(str(image_path))
         #print("PlateSolver.RunSolveField(",self.Name,"): Command",cmd)
 
-        templist = self.osCmd(cmd)
-        cmd_filename = self.TempDir + "PlateSolver.output.txt" # Store command output.
-        with open(cmd_filename,"w") as f:
-            for line in templist:
-                f.write(line + "\n")
+        # solve-field writes its output files beside the image with the same base name.
+        # Path.with_suffix() works for .jpg, .JPG, .png and .fits images alike.
+        wcs_filename = image_path.with_suffix(".wcs")
+        solved_filename = image_path.with_suffix(".solved")
+        for old in [wcs_filename,solved_filename]: # Remove results of an earlier run so they can't be mistaken for this one.
+            if old.exists(): old.unlink()
 
-        # solve-field writes a .wcs file with the same base name
-        wcs_filename = str(image_path).replace(".jpg",".wcs")
-        #print("PlateSolver.RunSolveField(",self.Name,"): WCS file",wcs_filename)
-        
-        if True:
-            for ending in [".axy",".corr",".match",".rdls"]:
-                tab_filename = str(image_path).replace(".jpg",ending)
-                #print("PlateSolver.RunSolveField(",self.Name,"):",ending,tab_filename,"converting to json.")
-                self.FitsTableToDict(tab_filename) # Convert the file into a .json file on disc.
+        templist = self.osCmd(cmd)
+        returncode = self.OSCommand.ReturnCode
+        cmd_filename = self.TempDir + image_path.stem + ".solve-field.txt" # Store command output, named after the image so parallel solves don't overwrite each other.
+        try:
+            with open(cmd_filename,"w") as f:
+                f.write(cmd + "\n")
+                for line in templist:
+                    f.write(line + "\n")
+        except OSError as e:
+            self.Log("PlateSolver.RunSolveField(",self.Name,"): Could not write",cmd_filename,e,level='warning',terminal=False)
+
+        if not solved_filename.exists() or not wcs_filename.exists():
+            # No solution. Say why as plainly as possible (GitHub issue #126).
+            if returncode in [124,137]: reason = "solve-field timed out after " + str(timeout) + " seconds"
+            elif returncode == 127: reason = "solve-field is not installed (sudo apt install astrometry.net)"
+            elif returncode != 0: reason = "solve-field failed with return code " + str(returncode) + " (details in " + cmd_filename + ")"
+            else: reason = "no star pattern matched (try a longer exposure, check focus, or check the index files are installed)"
+            self.LastError = "Plate solve failed: " + reason
+            self.Log("PlateSolver.RunSolveField(",self.Name,"):",self.LastError,level='warning',terminal=False)
+            return None
+
+        for ending in [".axy",".corr",".match",".rdls"]:
+            tab_filename = image_path.with_suffix(ending)
+            if not tab_filename.exists(): continue # Not every solve-field version writes every table.
+            try:
+                self.FitsTableToDict(str(tab_filename)) # Convert the file into a .json file on disc.
+            except Exception as e: # A broken side table should not lose a good solution.
+                self.Log("PlateSolver.RunSolveField(",self.Name,"): Could not convert",tab_filename,e,level='warning',terminal=False)
         
         # Files generated 
         # *.axy - extracted star list (pixel coordinates)
@@ -248,7 +283,7 @@ class PlateSolver(attributemaster):
         # *.match - list of which stars were matched against catalog.
         # *.corr - Lower level geometric matches used during solving.
         
-        return Path(wcs_filename)
+        return wcs_filename
 
     def WCSRotationDeg(self, cd11, cd12, cd21, cd22):
         """
@@ -322,11 +357,14 @@ class PlateSolver(attributemaster):
         CRPIX1 = self.FitsHeader.get("CRPIX1",None)
         CRPIX2 = self.FitsHeader.get("CRPIX2",None)
 
-        if cd11 is not None and cd22 is not None:
-            scale_x_deg = abs(cd11)
-            scale_y_deg = abs(cd22)
-        else:
-            scale_x_deg = scale_y_deg = None
+        if None in [ra,dec,cd11,cd12,cd21,cd22]:
+            self.LastError = "Plate solve failed: the WCS file has no CD matrix (" + str(wcs_path) + ")"
+            return False
+        # Pixel scale along each image axis is the length of each CD matrix column.
+        # abs(CD1_1) alone is only right when the image is not rotated: at 90 degrees rotation CD1_1 is zero.
+        scale_x_deg = math.sqrt(cd11*cd11 + cd21*cd21)
+        scale_y_deg = math.sqrt(cd12*cd12 + cd22*cd22)
+        scale_deg = math.sqrt(abs(cd11*cd22 - cd12*cd21)) # Mean pixel scale, independent of rotation.
 
         rot = self.WCSRotationDeg(cd11, cd12, cd21, cd22) # Rotation (ie direction of +RA, +ve x axis = 0 deg).
 
@@ -338,6 +376,7 @@ class PlateSolver(attributemaster):
             "dec_deg": dec,
             "scale_x_arcsec": scale_x_deg * 3600 if scale_x_deg is not None else None,
             "scale_y_arcsec": scale_y_deg * 3600 if scale_y_deg is not None else None,
+            "scale_arcsec": scale_deg * 3600,
             "rotation_deg": rot,
             "ref_x": CRPIX1,
             "ref_y": CRPIX2,
@@ -359,10 +398,13 @@ class PlateSolver(attributemaster):
                    fov_deg_width_high = None,
                    hint_ra = None, # --ra <deg> # Hint RA guess in degrees.
                    hint_dec = None, # --dec <deg> # Hint DEC guess in degrees.
-                   hint_radius = None # --radius <deg> # Radius of guess in degrees.
+                   hint_radius = None, # --radius <deg> # Radius of guess in degrees.
+                   timeout = 120, # Max seconds to allow solve-field to run.
+                   preset = None # LENSPRESETS entry to use, or None.
                    ):
         """
         High-level function to plate-solve an image and return basic WCS info.
+        Returns False if there is no solution, with the reason in self.LastError.
 
         Parameters
         ----------
@@ -399,11 +441,17 @@ class PlateSolver(attributemaster):
             scale_units="degwidth",
             hint_ra=hint_ra,
             hint_dec=hint_dec,
-            hint_radius=hint_radius
+            hint_radius=hint_radius,
+            timeout=timeout,
+            preset=preset
         )
         self.SolveSeconds = (datetime.now() - start_time).total_seconds() # How long did it take?
+        if wcs_path is None: # No solution found. self.LastError says why.
+            return False
 
-        if not self.ParseWCSHeader(wcs_path): print("plateSolver.PlateSolve(): Failed in ParseWCSHeader().")
+        if not self.ParseWCSHeader(wcs_path):
+            self.Log("PlateSolver.PlateSolve():",self.LastError,level='warning',terminal=False)
+            return False
         
 
         self.Markup(star_limit=400) # Create disc copy of image marked up with known information.
@@ -716,7 +764,9 @@ class PlateSolver(attributemaster):
         
     def PrepImage(self,filename): # Clean the image as required.
         self.OrigImageFile = filename # Record the original filename.
-        workfilename = self.TempDir + 'platesolver_clean_input.jpg'
+        # Work file named after the original image (plus a timestamp) so two solves never share a file,
+        # and solve-field's output files (.wcs, .axy...) for one image can't be mistaken for another's.
+        workfilename = self.TempDir + 'platesolver_' + Path(str(filename)).stem + '_' + datetime.now().strftime('%Y%m%d%H%M%S%f') + '_clean.jpg'
         self.Image = pilomarimage(name='prep_for_platesolver')
         self.Image.LoadFile(filename)
         if self.ScriptSource != None: # User has specified alternative filter scripts.
@@ -818,21 +868,49 @@ class PlateSolver(attributemaster):
 
         return True
         
-    def SolveFile(self,filename):
+    def LensPreset(self):
+        """
+        Choose the solve-field star detection preset for the lens in pilomar's parameter file.
+        Returns a LENSPRESETS key, or None if the lens is not known.
+        """
+        length = TextToFloat(str(self.PilomarParameters.get('LensLength',''))) if hasattr(self,'PilomarParameters') else None
+        if length is None: return None
+        if length < 30.0: return '16mm' # Wide lenses: more, fainter stars.
+        return '50mm' # Long lenses: fewer, brighter stars.
+
+    def ScaleHint(self):
+        """
+        Image width range (degrees) for solve-field, from the lens field of view in pilomar's parameter file.
+        Falls back to 5-60 degrees (covers 6mm to 50mm lenses) if the lens is not known.
+        """
+        fov = TextToFloat(str(self.PilomarParameters.get('LensHorizontalFov',''))) if hasattr(self,'PilomarParameters') else None
+        if fov is None or fov <= 0: return 5.0, 60.0
+        return round(fov * 0.7,2), round(fov * 1.4,2) # Generous: lenses are often a little off their nominal length.
+
+    def SolveFile(self,filename,hint_ra=None,hint_dec=None,hint_radius=None,timeout=120,preset='auto'):
         """
         Solve an image file.
-        Receive filename
+        Receive filename, and optionally where the telescope thinks it is pointing (degrees).
         Return Success (bool) and dictionary of results.
+        On failure the dictionary contains 'error' with a plain description of the problem.
         """
         result = True
         self.Log("PlateSolver(",self.Name,").SolveFile(",filename,")",terminal=False)
+        if preset == 'auto': preset = self.LensPreset()
+        fov_low, fov_high = self.ScaleHint()
+        if hint_ra is not None and hint_dec is not None and hint_radius is None: hint_radius = 15.0 # A rough position hint makes solving much faster.
         work_image = self.PrepImage(filename) # Clean the image as required, loads the clean image into a pilomarimage instance as self.Image.
         if not self.PlateSolve(work_image,
                                downsample=2,
-                               fov_deg_width_low=5.0, # 10 for 50mm, 25 for 16mm, 10 for both
-                               fov_deg_width_high=60.0): # 20 for 50mm, 55 for 16mm, 50 for both
-            self.Log("PlateSolver(",self.Name,").SolveFile(",filename,") failed.",level='warning',terminal=False)
-            result = False
+                               fov_deg_width_low=fov_low,
+                               fov_deg_width_high=fov_high,
+                               hint_ra=hint_ra,
+                               hint_dec=hint_dec,
+                               hint_radius=hint_radius,
+                               timeout=timeout,
+                               preset=preset):
+            self.Log("PlateSolver(",self.Name,").SolveFile(",filename,") failed:",self.LastError,level='warning',terminal=False)
+            return False, {"error":self.LastError,"orig_file":str(filename),"calculation_seconds":round(self.SolveSeconds,2)}
         
         stop_time = datetime.now()
         self.Log("PlateSolver(",self.Name,").SolveFile() Solver took",round(self.SolveSeconds,2),"seconds for",filename,terminal=False)
@@ -861,7 +939,11 @@ if __name__ == "__main__":
         parser.add_argument("--filter_script", default='PrepForPlateSolving', help="Name of filter script to run")
         parser.add_argument("--script_source", default=None, help="Source of filter scripts (JSON file)")
         parser.add_argument("--debug", default=False, help="Trigger additional debugging features.")
-        # parser.add_argument("--time_out", type=int, default=90, help="Solver time out (seconds)")
+        parser.add_argument("--time_out", type=int, default=120, help="Solver time out (seconds)")
+        parser.add_argument("--ra", type=float, default=None, help="Hint: RA where the telescope was pointing (degrees)")
+        parser.add_argument("--dec", type=float, default=None, help="Hint: DEC where the telescope was pointing (degrees)")
+        parser.add_argument("--radius", type=float, default=None, help="Hint: search radius around --ra/--dec (degrees)")
+        parser.add_argument("--preset", default='auto', help="Lens preset: auto, 16mm, 50mm or none")
         runtime_args = parser.parse_args()
 
         return runtime_args
@@ -880,11 +962,11 @@ if __name__ == "__main__":
         if not os.path.isfile(img):
             print("Ignored",img,"because it does not exist.")
             continue # Does not exist.
-        if not img.split(".")[-1].lower() in ["jpg","jpeg"]: 
-            print("Ignored",img,"because it is not a jpg file.")
-            continue # Not a jpeg file.
+        if not img.split(".")[-1].lower() in ["jpg","jpeg","png","fits","fit"]: 
+            print("Ignored",img,"because it is not a jpg, png or fits file.")
+            continue # Not an image file solve-field reads.
         output_image = False
-        for i in [".jpg.",".jpeg."]:
+        for i in [".jpg.",".jpeg.",".png.",".fits.",".fit."]:
             if i in img: output_image = True
         if output_image: 
             print("Ignored",img,"because it looks like an output image.")
@@ -892,8 +974,10 @@ if __name__ == "__main__":
         
         print("Solving:",img)
         mysolver = PlateSolver(name='mysolver',projectroot=ProjectRoot,filter_script=filter_script,script_source=script_source,debug=debug_mode)
-        success,result = mysolver.SolveFile(img) # Clean the image as required, loads the clean image into a pilomarimage instance as self.Image.
-        if not success: print("Failed to solve",img)
+        preset = None if runtime_args.preset == 'none' else runtime_args.preset
+        success,result = mysolver.SolveFile(img,hint_ra=runtime_args.ra,hint_dec=runtime_args.dec,hint_radius=runtime_args.radius,
+                                            timeout=runtime_args.time_out,preset=preset) # Clean the image as required, loads the clean image into a pilomarimage instance as self.Image.
+        if not success: print("Failed to solve",img,":",result.get("error"))
         # result = Dictionary of solver output.
 
 # """
