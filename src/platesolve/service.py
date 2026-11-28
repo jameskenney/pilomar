@@ -38,12 +38,14 @@ class NeedsConfirmation(RuntimeError):
 
 
 class PlateSolveService:
+    """One instance, made by pilomar_adapter.install() when Pi-lomar starts. The menu and the web page share it."""
+
     def __init__(self, adapter):
         self.adapter = adapter
         self.cfg = settings.load(adapter.project_root, adapter.data_root)
-        self.gate = Gate()
-        self.jobs = JobRunner(self.gate, logger=lambda text: adapter.log(text))
-        self.last_solution: dict | None = None
+        self.gate = Gate()  # Who may move the motors right now: the terminal or one web job (jobs.py).
+        self.jobs = JobRunner(self.gate, logger=lambda text: adapter.log(text))  # Web jobs; their output also goes to Pi-lomar's log.
+        self.last_solution: dict | None = None  # Shown on the web page and in Plate solving status.
         self.web = None
         self.gps = None
         self._target: Target | None = None   # J2000 target chosen through plate solving.
@@ -53,7 +55,11 @@ class PlateSolveService:
     # ------------------------------------------------------------------ setup
 
     def _sync_from_pilomar(self):
-        """Steps per degree and lens from Pi-lomar unless the config file says otherwise."""
+        """Steps per degree and lens from Pi-lomar unless the config file says otherwise.
+
+        Taking them from Pi-lomar means a change of microstepping or lens (Camera tools -> Choose lens)
+        is followed automatically: the solver's field-size hint and lens preset come from LensLength.
+        """
         user_mount = self._user_cfg().get("mount", {})
         try:
             az, alt = self.adapter.steps_per_degree_exact()
@@ -80,6 +86,8 @@ class PlateSolveService:
         return p
 
     def _model(self) -> tuple[PointingModel | None, PointingState]:
+        """The pointing model from startup alignment (None until it has been run), and the record of
+        Tune moves and last motor directions that the model and gear slack correction depend on."""
         d = Path(self.cfg["data_dir"])
         d.mkdir(parents=True, exist_ok=True)
         return PointingModel.load(d / "pointing_model.json"), PointingState(d / "pointing_state.json")
@@ -90,6 +98,7 @@ class PlateSolveService:
                             float(self.cfg["pilomar"].get("tune_timeout_s", 120)))
 
     def _parts(self, job=None):
+        """Everything the engine needs for one action: where we are, a camera, a solver, the motors, a log."""
         site = self.adapter.site()
         return (site, PilomarCameraSource(self.cfg, self.adapter),
                 self.make_solver(self.cfg, self._workdir()), self._mount(job), Logbook(self.cfg["data_dir"]))
@@ -122,7 +131,11 @@ class PlateSolveService:
     # ------------------------------------------------------------------ terminal sharing
 
     def terminal_begin(self):
-        """Pi-lomar main menu PreCall: the terminal takes the telescope."""
+        """Pi-lomar main menu PreCall: the terminal takes the telescope.
+
+        If a web job is running, the terminal waits for it (printing what it waits for) rather than
+        refusing: the option the user picked then runs as normal once the job is done.
+        """
         def waiting(owner):
             print(f"Waiting for the web page to finish ({owner}). It can be stopped from the page.")
         self.gate.acquire("terminal", waiting=waiting)
@@ -138,7 +151,7 @@ class PlateSolveService:
         text = (text or "").strip()
         if not text:
             raise RuntimeError("no target given")
-        if text.lower() in SOLAR_NAMES:
+        if text.lower() in SOLAR_NAMES:  # Planets move: Pi-lomar works out their position (ChooseSolar).
             return Target(text.lower(), text.capitalize(), float("nan"), float("nan"), kind="solar system")
         try:
             return Catalog(self.cfg["pilomar_root"]).resolve(text)
@@ -146,9 +159,10 @@ class PlateSolveService:
             raise RuntimeError(e.args[0]) from None
 
     def select(self, text: str, session_complete: bool = False) -> dict:
+        """Make 'text' Pi-lomar's current target, as Select target would."""
         t = self.resolve(text)
         images = self.adapter.session_images()
-        if images and not session_complete:
+        if images and not session_complete:  # Pi-lomar's CheckImageSet() rule: ask before leaving a session with pictures.
             raise NeedsConfirmation(images)
         if t.kind == "solar system":
             if t.id == "sun":
@@ -193,6 +207,7 @@ class PlateSolveService:
         target = self.current_engine_target()
         site = self.adapter.site()
         try:
+            # Pi-lomar's GoToTarget() has no Sun check. Refuse below 5 degrees or within 30 degrees of the Sun.
             check_goto_safe(target, site, astro.utcnow(), self.cfg)
         except UnsafeTarget as e:
             raise RuntimeError(str(e)) from None
@@ -204,21 +219,27 @@ class PlateSolveService:
         if not self.adapter.goto_current():
             raise RuntimeError("Pi-lomar's GOTO didn't complete (see Pi-lomar's log)")
         after = self.adapter.position()
+        # Which way each motor turned to get here: the gear slack correction for the next Tune depends on it.
         sign = lambda x: (x > 0.01) - (x < -0.01)
         mount.last_goto_dir = (sign(after[0] - before[0]), sign(after[1] - before[1]))
         note_goto(mount, state)
         check_cancel(job)
+        # With a pointing model (from startup alignment), Tune by the predicted error straight away, no picture needed.
         if model is not None and model.params:
             apply_model_correction(target, model, state, site, mount, self.cfg, astro.utcnow())
         result = {"target": target.id, "position": self.adapter.position()}
         if centre is None:
             centre = bool(self.cfg["pilomar"].get("auto_centre_after_goto"))
-        if centre:
+        if centre:  # skip_model: the model correction was applied just above, don't apply it twice.
             result["centre"] = self.centre(job, target=target, skip_model=True)
         return result
 
     def after_menu_goto(self):
-        """Main menu 'GOTO target' postcall: centre automatically if that's switched on."""
+        """Main menu 'GOTO target' postcall: centre automatically if that's switched on.
+
+        Runs at the terminal, inside the GOTO option (the terminal still holds the gate), so its
+        output appears under Pi-lomar's own GOTO messages.
+        """
         if not self.cfg["pilomar"].get("auto_centre_after_goto"):
             return
         if not self.adapter.camera_enabled():
@@ -231,6 +252,10 @@ class PlateSolveService:
             print(f"Auto-centre stopped: {e}")
 
     def centre(self, job=None, target: Target | None = None, skip_model: bool = False) -> dict:
+        """Picture, solve, Tune, repeated until the target is within centering.tolerance_deg (0.1 by default).
+
+        The loop itself is the engine's center_target(); this only supplies Pi-lomar's camera and motors.
+        """
         target = target or self.current_engine_target()
         site, source, solver, mount, log = self._parts(job)
         model, state = self._model()
@@ -258,14 +283,17 @@ class PlateSolveService:
         return self._solve_file(image, when, annotate, job)
 
     def solve_last(self, job=None, annotate: bool = True) -> dict:
+        """Solve the newest picture Pi-lomar saved (preview or light frame)."""
         image = self.newest_picture()
         if image is None:
             raise RuntimeError("no pictures found in Pi-lomar's data folder yet")
-        when = datetime.fromtimestamp(image.stat().st_mtime, timezone.utc)
+        when = datetime.fromtimestamp(image.stat().st_mtime, timezone.utc)  # Saved time: close enough for a hint.
         return self._solve_file(image, when, annotate, job)
 
     def _solve_file(self, image: Path, when: datetime, annotate: bool, job=None) -> dict:
         site = self.adapter.site()
+        # Hint for the solver: where Pi-lomar thinks the camera pointed when the picture was taken. With a hint
+        # and the expected field size a solve takes seconds; without, it searches the whole sky.
         az, alt = self.adapter.position()
         ra, dec = astro.altaz_to_j2000(alt, az, site, when)
         hint = SolveHint(ra, dec, float(self.cfg["solver"]["search_radius_deg"]),
@@ -283,6 +311,7 @@ class PlateSolveService:
             target = self.current_engine_target()
         except RuntimeError:
             pass
+        # How far the picture's centre is from where Pi-lomar thinks it points: the error centring would remove.
         err = pointing_error(target, sol, site, when, (az, alt)) if target else None
         if err:
             print(f"  {err.describe()}")
@@ -293,6 +322,7 @@ class PlateSolveService:
         return out
 
     def _remember(self, image, solution: dict, target, error) -> dict:
+        """Keep the result for the status page, and save it as data/platesolve/solutions/<picture>.solution.json."""
         self.last_solution = {
             "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "image": str(image), "solution": solution,
@@ -305,6 +335,7 @@ class PlateSolveService:
         return dict(self.last_solution)
 
     def _annotate(self, image, sol, target, when) -> str | None:
+        """A labelled copy: Hipparcos stars from Pi-lomar's hip_main.dat, Messier and bright NGC objects."""
         from .engine import annotate as ann
         if not ann.available():
             print("Annotated picture skipped: OpenCV is not installed")
@@ -326,6 +357,8 @@ class PlateSolveService:
 
     def align(self, job=None, points: int = 6, min_alt: float | None = None,
               session_complete: bool = False) -> dict:
+        """Startup alignment: GOTO and solve about 6 targets spread over the sky, then fit the mount's
+        fixed errors (home offsets, base tilt, axes not square). Each target starts its own session folder."""
         from .engine.align import choose_alignment_targets, run_alignment
         site, source, solver, mount, log = self._parts(job)
         al = self.cfg.get("align", {})
@@ -356,6 +389,8 @@ class PlateSolveService:
                 "rms_after_deg": model.rms_after_deg, "description": model.describe()}
 
     def backlash(self, job=None, move_deg: float = 2.0) -> dict:
+        """Measure gear slack: Tune +2, -2, +2 degrees on each axis with a solve after each. The difference
+        between how far the motor was told to turn and how far the picture moved, on reversing, is the slack."""
         from .engine.backlash import BacklashError, measure_backlash, save_backlash
         from .engine.centering import backlash_settings
         site, source, solver, mount, log = self._parts(job)
@@ -373,7 +408,7 @@ class PlateSolveService:
         return {"az_deg": b_az, "alt_deg": b_alt}
 
     def nudge(self, job=None, d_az_deg: float = 0.0, d_alt_deg: float = 0.0) -> dict:
-        """Move the view by a small amount with Tune (logical position unchanged)."""
+        """Move the view by a small amount with Tune (logical position unchanged): the web page's arrow pad."""
         if abs(d_az_deg) > 10 or abs(d_alt_deg) > 10:
             raise RuntimeError("nudges are limited to 10° (use GOTO for big moves)")
         mount = self._mount(job)
@@ -389,7 +424,12 @@ class PlateSolveService:
         return {"position": self.adapter.position()}
 
     def stop(self) -> str:
-        """Stop button: whatever is running, stop it safely."""
+        """Stop button: whatever is running, stop it safely.
+
+        Never needs the gate or the PIN. During an observation it 'presses' x, so Pi-lomar ends the
+        observation its own way (saving its records); a web job is cancelled at its next safe point;
+        otherwise the microcontroller is told to stop both motors.
+        """
         said = []
         if self.adapter.observation_running():
             self.adapter.press_key("x")
@@ -441,6 +481,7 @@ class PlateSolveService:
     # ------------------------------------------------------------------ status
 
     def newest_picture(self) -> Path | None:
+        """Newest jpg in any campaign_*/session_*/<type>/ folder, skipping our own labelled and cleaned copies."""
         best, best_t = None, 0.0
         root = self.adapter.data_root
         for p in list(root.glob("campaign_*/session_*/*/*.jpg")):
@@ -456,6 +497,7 @@ class PlateSolveService:
         return best
 
     def status(self) -> dict:
+        """Everything the web page shows, read fresh each time (the page asks every 1-3 seconds)."""
         a = self.adapter
         out = {"time_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "busy": self.gate.owner, "observation_running": a.observation_running(),

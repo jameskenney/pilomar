@@ -3,6 +3,10 @@
 Built with Pi-lomar's own proceduremenu class (passed in by the adapter), so it
 looks and behaves like the other tools menus. Each option runs in the
 terminal, prints as it goes, and returns to this menu.
+
+While this menu is open the terminal holds the shared gate (Pi-lomar's main
+menu PreCall took it when 'Plate solve tools' was chosen), so the web page
+only watches. Options ask their questions with input(), like Pi-lomar does.
 """
 
 from __future__ import annotations
@@ -18,7 +22,12 @@ def _ask(prompt: str, default: str = "") -> str:
 
 
 def _friendly(func):
-    """Show a one-line reason instead of Pi-lomar's OOPS traceback for expected problems."""
+    """Show a one-line reason instead of Pi-lomar's OOPS traceback for expected problems.
+
+    proceduremenu catches any error from an option and prints a full traceback. For things a user
+    can fix (no target, clouds, a refused GOTO) one plain line is kinder; unexpected errors still
+    show the traceback.
+    """
     def wrapper():
         try:
             func()
@@ -46,6 +55,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             print(f"Saved in {s.cfg['data_dir']}/solutions")
 
     def centre():
+        # Option 1. Uses the current Pi-lomar target; Tune moves only, so Pi-lomar's position stays put.
         print("Centre on the current target: picture -> plate solve -> Tune, repeated.")
         if not s.adapter.camera_enabled():
             print("Note: Pi-lomar's camera is disabled, so it will use a simulated star field "
@@ -53,19 +63,22 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(s.centre().get("reason", ""))
 
     def goto_centre():
+        # Option 2. Selects the target (RadecObject/ChooseSolar), Pi-lomar's GoToTarget(), then centres.
         name = _ask("Target (e.g. m31, ngc 7000, Andromeda, '10.68 41.27', jupiter; x to quit): ")
         if not name or name.lower() == "x":
             return
         try:
             s.goto(name=name, centre=True)
-        except NeedsConfirmation:
+        except NeedsConfirmation:  # The session has pictures: ask exactly as Select target would.
             if s.adapter.ask_session_complete():  # Pi-lomar's own question.
                 s.goto(name=name, session_complete=True, centre=True)
 
     def capture_solve():
+        # Option 3. One picture with Pi-lomar's camera (simulated if the camera is disabled), solved and labelled.
         show_result(s.capture_and_solve(annotate=True))
 
     def solve_last():
+        # Option 4. Solves a picture Pi-lomar already took, eg the last light frame of an observation.
         p = s.newest_picture()
         if p is None:
             print("No pictures found in Pi-lomar's data folder yet.")
@@ -74,6 +87,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         show_result(s.solve_last(annotate=True))
 
     def align():
+        # Option 5. The result is used by every later GOTO from plate solving tools (and auto-centre).
         print("Startup alignment: Pi-lomar visits about 6 stars or clusters spread over the sky,")
         print("plate-solves each, and fits the mount's fixed errors (home offsets, base tilt).")
         print("Takes 10-25 minutes. Don't Tune by hand meanwhile.")
@@ -89,6 +103,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(r["description"])
 
     def backlash():
+        # Option 6. Saved in data/platesolve/backlash.json and added to Tune moves that reverse a motor.
         print("Measure gear slack: Tune +2°, -2°, +2° on each axis with a plate solve after each.")
         print("Point at clear sky 30-60° up first (GOTO any target). About 2 minutes.")
         if _ask("Start? [y/N] ").lower() != "y":
@@ -97,12 +112,14 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(f"Azimuth {r['az_deg']:.3f}°, altitude {r['alt_deg']:.3f}°. Re-run alignment afterwards.")
 
     def toggle_auto():
+        # Option 7. Saved in data/platesolve/config.json; the main menu's GOTO target checks it each time.
         on = not bool(s.cfg["pilomar"].get("auto_centre_after_goto"))
         s.set_auto_centre(on)
         print("Auto-centre after GOTO is now " + ("ON: main menu 'GOTO target' will centre "
                                                   "with a picture afterwards." if on else "OFF."))
 
     def web():
+        # Option 8. The web page runs in its own thread inside Pi-lomar, and stops when Pi-lomar exits.
         if s.web and s.web.running():
             print(f"Web page is running at {s.web.url()}")
             if _ask("Stop it? [y/N] ").lower() == "y":
@@ -119,6 +136,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
                   " to require a PIN before the page can move the telescope.")
 
     def gps():
+        # Option 9. Reads the receiver in the background; changes the home location only when you answer y.
         if s.gps is None:
             print(f"GPS is off. Device: {s.cfg['gps']['device']} at {s.cfg['gps']['baud']} baud.")
             if _ask("Start reading the GPS now? [y/N] ").lower() != "y":
@@ -133,6 +151,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             s.use_gps_location()
 
     def status():
+        # Option 10. The same information as the web page's status, as text.
         st = s.status()
         print(f"Pi-lomar position : azimuth {st.get('az_deg')}°, altitude {st.get('alt_deg')}°")
         t = st.get("target") or {}

@@ -1,18 +1,24 @@
 """The only code that knows Pi-lomar's internals.
 
-pilomar.py calls three hooks (each a single line):
+pilomar.py has four hooks, 11 lines in all (search pilomar.py for PlateSolveHooks):
 
-    import platesolve.pilomar_adapter as PlateSolveHooks  # before MainMenu is created
-    PlateSolveHooks.install(globals())                     #   adds "Plate solve tools"
-    PlateSolveHooks.attach(MainMenu)                       # after MainMenu is created
+    try:                                                   # just before MainMenu is created:
+        import platesolve.pilomar_adapter as PlateSolveHooks
+        PlateSolveHooks.install(globals())                 #   adds "Plate solve tools" as the last option
+    except Exception as e: ...                             #   Pi-lomar starts normally if this fails
+    PlateSolveHooks.attach(MainMenu)                       # just after MainMenu is created
     keypress = PlateSolveHooks.remote_keypress(keypress)   # in ObservationRun()'s keyboard check
-    PlateSolveHooks.shutdown()                             # before Pi-lomar's own cleanup
+    PlateSolveHooks.shutdown()                             # before Pi-lomar's own '# Cleanup.'
 
+install() receives pilomar.py's globals() and keeps them in PilomarAdapter.g.
 Everything else in the platesolve folder talks to Pi-lomar through the
-``PilomarAdapter`` class below, so a future Pi-lomar release that renames
-something only needs changes here. Each lookup goes through ``_g()``, which
-raises a clear error naming the missing piece instead of a NameError deep
-inside a plate solve.
+PilomarAdapter class below, so a future Pi-lomar release that renames
+something only needs changes in this one file. Each lookup goes through
+_g(), which raises a clear error naming the missing piece instead of a
+NameError deep inside a plate solve.
+
+Every method below says which Pi-lomar function or object it uses, and why
+it is used that way.
 """
 
 from __future__ import annotations
@@ -41,12 +47,15 @@ SOLAR_NAMES = ["sun", "mercury", "venus", "moon", "mars", "jupiter", "saturn", "
 
 class PilomarAdapter:
     def __init__(self, g: dict):
-        self.g = g  # pilomar.py's module globals.
+        self.g = g  # pilomar.py's module globals: Parameters, MotorControls, CameraInUse, ObsSession...
+        # Keys the web page wants 'pressed' on Pi-lomar's observation screen. ObservationRun() collects
+        # them through remote_keypress() below. A short queue, so a burst of clicks can't pile up.
         self.remote_keys: collections.deque[str] = collections.deque(maxlen=8)
 
     # ------------------------------------------------------------------ basics
 
     def _g(self, name: str):
+        """Look up one of pilomar.py's globals by name, with a clear error if it isn't there."""
         try:
             return self.g[name]
         except KeyError:
@@ -58,23 +67,27 @@ class PilomarAdapter:
 
     @property
     def data_root(self) -> Path:
+        """Pi-lomar's data folder, from folderhandler so a USB image drive or other layout is respected."""
         try:
             return Path(self._g("FolderHandler").GetPath("dataroot"))
         except Exception:
             return self.project_root / "data"
 
     def log(self, *items, level: str = "info") -> None:
+        """Write to Pi-lomar's own main log file (never the terminal), so one log tells the whole story."""
         try:
             self._g("MainLog").Log(*items, level=level, terminal=False)
         except Exception:
             pass
 
     def require_restart(self) -> bool:
+        """True after a settings change Pi-lomar wants a restart for (eg Choose lens). Nothing may move then."""
         return bool(getattr(self._g("Parameters"), "RequireRestart", False))
 
     # ------------------------------------------------------------------ site and motors
 
     def site(self) -> Site:
+        """The observer's location from Parameters.HomeLat/HomeLon, which are text such as '35.47 N'."""
         p = self._g("Parameters")
         lat = parse_lat_lon(getattr(p, "HomeLat", None), "N", "S")
         lon = parse_lat_lon(getattr(p, "HomeLon", None), "E", "W")
@@ -83,6 +96,7 @@ class PilomarAdapter:
         return Site(lat, lon, 0.0)
 
     def _motor(self, which: str):
+        """The motorcontrol object for 'az' or 'alt', found by name in MotorControls like Pi-lomar does."""
         name = self._g("NAME_AZIMUTH" if which == "az" else "NAME_ALTITUDE")
         for m in self._g("MotorControls"):
             if m.MotorName == name:
@@ -90,6 +104,7 @@ class PilomarAdapter:
         raise PilomarMissing(f"no {name} motor in MotorControls")
 
     def steps_per_degree(self) -> tuple[float, float]:
+        """motorcontrol.AngleToStep(1.0) for each axis (1067 on the reference build, 1/4 microstepping)."""
         return (float(self._motor("az").AngleToStep(1.0)) or 1066.67,
                 float(self._motor("alt").AngleToStep(1.0)) or 1066.67)
 
@@ -109,7 +124,7 @@ class PilomarAdapter:
         Same effect as Motor tools -> Tune: the motor turns, Pi-lomar's idea of
         the angle stays the same. Returns False if the moves weren't confirmed.
         """
-        if self.require_restart():
+        if self.require_restart():  # Same rule as Pi-lomar's own menus.
             raise RuntimeError("Pi-lomar needs a restart before the motors can move (parameters changed)")
         moved = []
         for which, steps in (("az", int(az_steps)), ("alt", int(alt_steps))):
@@ -120,10 +135,13 @@ class PilomarAdapter:
                 # Pi-lomar would log an error and send nothing; say so instead of waiting.
                 raise RuntimeError(f"the {m.MotorName} motor isn't ready (no microcontroller link?)")
             self.log("platesolve: Tune", m.MotorName, steps, "steps")
+            # motorcontrol.TunePosition() sends a 'tune' command to the microcontroller and returns at once.
+            # The command's number stays in m.OpenTuneCommands until the microcontroller reports the move done.
             m.TunePosition(steps)
             moved.append(m)
         if not moved:
             return True
+        # Wait for those reports: the next picture must be taken after the motors have stopped, not during the move.
         deadline = time.monotonic() + timeout_s
         while any(len(m.OpenTuneCommands) > 0 for m in moved):
             if cancelled and cancelled():
@@ -141,10 +159,13 @@ class PilomarAdapter:
     # ------------------------------------------------------------------ camera
 
     def camera_enabled(self) -> bool:
+        """Parameters.CameraEnabled (Camera tools 15/16). When False, CaptureSet() makes simulated pictures."""
         return bool(getattr(self._g("Parameters"), "CameraEnabled", False))
 
     def camera_command(self, exposure_s: float, gain: float) -> str:
         """Pi-lomar's 'tracking' camera command for the active driver, with our exposure and gain."""
+        # Start from Pi-lomar's own 'tracking' command, so the camera driver, sensor mode and output
+        # options are exactly what Pi-lomar uses. Only the exposure (microseconds) and gain are ours.
         cmd = self._g("Parameters")._CameraTrackingCommand
         cmd = cmd.replace("{&shutter}", str(int(round(exposure_s * 1_000_000))))
         if "--analoggain" in cmd:
@@ -163,16 +184,19 @@ class PilomarAdapter:
         """
         cam = self._g("CameraInUse")
         folders = self._g("FolderHandler")
-        file_root = folders.PrepFile("preview", "platesolve_")
-        cam.SetImageType("auto")
+        file_root = folders.PrepFile("preview", "platesolve_")  # Into the session's preview folder, as AutoPreview() does.
+        cam.SetImageType("auto")  # Treated like Pi-lomar's own auto/preview pictures, not as light frames.
         cmd = self.camera_command(exposure_s, gain)
         self.log("platesolve: capture", cmd)
-        cam.Lastjpg = None
+        cam.Lastjpg = None  # Cleared first, so an old picture can never be mistaken for this one.
+        # CaptureSet() runs in this thread and returns when the picture is saved; it leaves the file name
+        # in Lastjpg. cleanup=False keeps the jpg (the solver needs it).
         ok = cam.CaptureSet(file_root=file_root, batch_size=1, camera_command=cmd,
                             terminal=False, cleanup=False)
         jpg = getattr(cam, "Lastjpg", None)
         if not ok or not jpg or not Path(jpg).exists():
             raise CaptureError("Pi-lomar's camera didn't produce a picture (see Pi-lomar's log)")
+        # The sky turns during the exposure, so compare the solve with where the telescope pointed at mid-exposure.
         start = getattr(cam, "CaptureStart", None)
         if isinstance(start, datetime):
             when = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
@@ -184,6 +208,7 @@ class PilomarAdapter:
     # ------------------------------------------------------------------ targets
 
     def current_target(self) -> dict | None:
+        """ObsSession.Target as a dict. RaDecDegrees() is ICRS (J2000-compatible), as the solver reports."""
         try:
             t = self._g("ObsSession").Target
         except PilomarMissing:
@@ -207,7 +232,12 @@ class PilomarAdapter:
         return None if not text or text == "None" else text
 
     def _select(self, obstarget):
-        """SelectTarget() without its keyboard question (the caller asks it instead)."""
+        """The same steps as Pi-lomar's SelectTarget(), minus its CheckImageSet() question.
+
+        CheckImageSet() asks 'Is this session complete? [y/N]' at the keyboard. A web page request
+        can't answer that, so callers ask it themselves first: the menu calls Pi-lomar's own question
+        (ask_session_complete), the web page shows a dialog.
+        """
         if obstarget is None:
             raise RuntimeError("Pi-lomar couldn't create that target")
         sess, cam = self._g("ObsSession"), self._g("CameraInUse")
@@ -247,18 +277,21 @@ class PilomarAdapter:
         return (f"ra {h} {m} {s:.2f} dec {sign}{d} {sign}{dm} {sign}{ds:.1f} {clean}")
 
     def set_target_radec(self, ra_deg: float, dec_deg: float, name: str) -> None:
+        """Select an RA/Dec target. RadecObject(prechosen=...) parses the text and never prompts."""
         line = self.radec_definition(ra_deg, dec_deg, name)
         self._select(self._g("RadecObject")(prechosen=line))
 
     def set_target_solar(self, name: str) -> None:
+        """Select a planet or the Moon with ChooseSolar(prechosen=...)."""
         name = name.lower()
-        if name not in SOLAR_NAMES:
+        if name not in SOLAR_NAMES:  # ChooseSolar() would fall back to asking at the keyboard for an unknown name.
             raise RuntimeError(f"'{name}' isn't one of Pi-lomar's solar system targets")
         self._select(self._g("ChooseSolar")(prechosen=name))
 
     # ------------------------------------------------------------------ moving
 
     def goto_current(self) -> bool:
+        """Pi-lomar's own GoToTarget() for the current target. It never prompts and returns when the motors stop."""
         if self.require_restart():
             raise RuntimeError("Pi-lomar needs a restart before the motors can move (parameters changed)")
         sess = self._g("ObsSession")
@@ -266,11 +299,13 @@ class PilomarAdapter:
         return result is not False and result is not None
 
     def home(self) -> None:
+        """Pi-lomar's HomePosition(): both motors back to azimuth 180, altitude 0."""
         if self.require_restart():
             raise RuntimeError("Pi-lomar needs a restart before the motors can move (parameters changed)")
         self._g("HomePosition")()
 
     def observation_running(self) -> bool:
+        """Pi-lomar creates ObservationRunningFile while Begin observation runs, and removes it afterwards."""
         try:
             return os.path.exists(self._g("ObservationRunningFile"))
         except PilomarMissing:
@@ -281,6 +316,7 @@ class PilomarAdapter:
         self.remote_keys.append(key)
 
     def stop_motors(self) -> None:
+        """ObsSession.StopMotors(), as FlagObservationEnd() uses: tells the microcontroller to stop both motors."""
         self._g("ObsSession").StopMotors()
 
     # ------------------------------------------------------------------ settings
@@ -288,16 +324,17 @@ class PilomarAdapter:
     def set_home_location(self, lat_deg: float, lon_east_deg: float, label: str) -> tuple[str, str]:
         """Change Pi-lomar's home location as its own 'Change home location' option does."""
         p = self._g("Parameters")
+        # Pi-lomar's own text format for HomeLat/HomeLon ('35.4580 N', '97.3900 W'); a minus sign isn't accepted.
         lat = f"{abs(lat_deg):.4f} {'N' if lat_deg >= 0 else 'S'}"
         lon = f"{abs(lon_east_deg):.4f} {'E' if lon_east_deg >= 0 else 'W'}"
-        p.HomeLat, p.HomeLon = lat, lon
+        p.HomeLat, p.HomeLon = lat, lon  # Saved to pilomar_params.json by Pi-lomar when it exits, as usual.
         try:
-            p.LocationList[label] = {"HomeLat": lat, "HomeLon": lon}
+            p.LocationList[label] = {"HomeLat": lat, "HomeLon": lon}  # Listed with the other saved locations.
         except Exception:
             pass
-        p.EvaluateHomeLocation()
+        p.EvaluateHomeLocation()  # Recalculates Pi-lomar's observer position from the new text.
         try:
-            self._g("ObsSession").Target.SetHome()
+            self._g("ObsSession").Target.SetHome()  # The current target's alt/az now uses the new location.
         except Exception:
             pass
         self.log("platesolve: home location set to", lat, lon, "from", label)
@@ -310,7 +347,7 @@ class PilomarAdapter:
         if p is not None:
             out["home"] = f"{getattr(p, 'HomeLat', '?')}, {getattr(p, 'HomeLon', '?')}"
             out["exposure_s"] = getattr(self.g.get("CameraInUse"), "ExposureSeconds", None)
-        az = self.g.get("AzimuthControl")
+        az = self.g.get("AzimuthControl")  # VMotVolts: Pi-lomar's estimate of the motor supply voltage, from the microcontroller's reading.
         v = getattr(az, "VMotVolts", None) if az is not None else None
         if isinstance(v, (int, float)):
             out["motor_volts"] = round(float(v), 1)
@@ -334,6 +371,7 @@ class PilomarMount(Mount):
         self.last_goto_dir = None
 
     def apply(self, corr: Correction) -> bool:
+        """The engine's correction, as Tune steps on both axes."""
         if self.cancelled():
             return False
         print(f"    Tune: azimuth {corr.az_steps:+d} steps, altitude {corr.alt_steps:+d} steps")
@@ -343,6 +381,7 @@ class PilomarMount(Mount):
         return self.adapter.position()
 
     def goto(self, target) -> bool:
+        """Used by startup alignment: select the target in Pi-lomar, then Pi-lomar's own GOTO."""
         if self.cancelled():
             return False
         before = self.adapter.position()
@@ -350,6 +389,7 @@ class PilomarMount(Mount):
         print(f"    GOTO {target.id} ...")
         ok = self.adapter.goto_current()
         after = self.adapter.position()
+        # Remember which way each motor last turned: the gear slack (backlash) correction depends on it.
         sign = lambda x: (x > 0.01) - (x < -0.01)
         self.last_goto_dir = (sign(after[0] - before[0]), sign(after[1] - before[1]))
         return ok and not self.cancelled()
@@ -387,9 +427,13 @@ def install(g: dict) -> None:
             adapter = PilomarAdapter(g)
             _service = PlateSolveService(adapter)
         options = g["MainMenuOptions"]
+        # Added LAST, so every existing main menu number stays the same. proceduremenu numbers the options
+        # when it is created, which is why install() runs just before 'MainMenu = proceduremenu(...)'.
         options["PlateSolveMenu"] = {"label": "Plate solve tools",
                                      "call": build_menu(_service, g["proceduremenu"],
                                                         g.get("MENU_TITLE_FG"), g.get("MENU_TITLE_BG"))}
+        # The main menu's 'GOTO target' gets a postcall: centre with a picture afterwards, only when the
+        # 'Auto-centre after GOTO' setting is on (off by default). An existing postcall is never replaced.
         goto = options.get("GotoTarget")
         if goto is not None and "postcall" not in goto:
             goto["postcall"] = _service.after_menu_goto
@@ -407,12 +451,19 @@ def attach(main_menu) -> None:
     """Share the telescope between the terminal menu and the web page."""
     if _service is None:
         return
+    # proceduremenu runs PreCall before every main menu option and PostCall after it (textcolor.py).
+    # PreCall takes the shared gate, so the web page can't move the motors while an option is running
+    # at the terminal; PostCall gives it back. While the menu waits at its prompt, the gate is free.
     main_menu.PreCall = _service.terminal_begin
     main_menu.PostCall = _service.terminal_end
 
 
 def remote_keypress(keypress: str) -> str:
-    """Let the web page press a key on Pi-lomar's observation screen."""
+    """Let the web page press a key on Pi-lomar's observation screen.
+
+    Called once per pass of ObservationRun()'s loop. A real key from the keyboard always wins; only when
+    nothing was typed is the next queued web key handed over, and Pi-lomar treats it exactly as typed.
+    """
     if keypress or _service is None:
         return keypress
     try:
@@ -422,6 +473,7 @@ def remote_keypress(keypress: str) -> str:
 
 
 def shutdown() -> None:
+    """Called after the main menu loop ends: let a running web job finish, then stop the web page and GPS."""
     if _service is not None:
         try:
             _service.shutdown()
