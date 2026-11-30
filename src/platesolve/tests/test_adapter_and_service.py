@@ -171,33 +171,32 @@ class ServiceTest(Base):
         self.service.goto(centre=False)
         self.assertEqual(len(calls), 1)
 
-    def test_slack_is_taken_up_in_the_tracking_direction(self):
-        from platesolve.engine.catalog import Target
+    def test_final_approach_ends_pressed_forward_and_learns_the_slack(self):
+        # The fake mount has no slack, so coming back by approach + 0.5 setting overshoots by 0.5:
+        # the check picture should measure that and halve the setting towards 0.
         from platesolve.engine.model import PointingState
-        from platesolve.engine import astro
         d = Path(self.service.cfg["data_dir"])
         d.mkdir(parents=True, exist_ok=True)
-        (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.2}))
-        site = self.adapter.site()
-        tgt = Target("m45", "M45", 56.75, 24.12)
-        now = astro.utcnow()
-        from datetime import timedelta
-        a1, z1 = astro.j2000_to_altaz(tgt.ra_deg, tgt.dec_deg, site, now)
-        a2, z2 = astro.j2000_to_altaz(tgt.ra_deg, tgt.dec_deg, site, now + timedelta(seconds=120))
-        t_az = 1 if ((z2 - z1 + 180) % 360) - 180 > 0 else -1
-        t_alt = 1 if a2 > a1 else -1
+        (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.0}))
+        self.service.goto(name=POLARIS, centre=True)
+        target = self.service.current_engine_target()
+        site, source, solver, mount, log = self.service._parts()
+        t_az, t_alt = self.service._tracking_dirs(target, site)
+        self.assertNotEqual(t_az, 0)
         state = PointingState(d / "pointing_state.json")
-        state.set_dirs(-t_az, -t_alt)          # Last moves went against the sky's motion.
-        mount = self.service._mount()
-        self.service._preload_slack(tgt, mount, state, site)
-        az_m, alt_m = self.g["MotorControls"][0], self.g["MotorControls"][1]
-        self.assertEqual(az_m.tunes[-1], t_az * 533)
-        self.assertEqual(alt_m.tunes[-1], t_alt * 213)
-        self.assertEqual((state.dir_az, state.dir_alt), (t_az, t_alt))
-        self.assertEqual(state.tune_az, 0.0)  # Not a camera move: nothing in the Tune ledger.
-        # Already pressed the right way: nothing to do.
+        state.set_dirs(-t_az, None)                 # Last azimuth move went against the sky's motion.
+        az_m = self.g["MotorControls"][0]
         n = len(az_m.tunes)
-        self.service._preload_slack(tgt, mount, state, site)
+        self.service._final_approach(target, mount, state, site, source, solver, {"d_az_deg": 0.0}, None)
+        moves = az_m.tunes[n:]
+        self.assertEqual(moves[0], -t_az * 1067)    # Back off 1 degree (same direction as before)...
+        self.assertEqual(moves[1], t_az * 1600)     # ...then forward by 1 + 0.5.
+        self.assertEqual(state.dir_az, t_az)
+        saved = json.loads((d / "backlash.json").read_text())
+        self.assertAlmostEqual(saved["az_deg"], 0.25, delta=0.05)
+        # Already pressed the right way: nothing happens.
+        n = len(az_m.tunes)
+        self.service._final_approach(target, mount, state, site, source, solver, None, None)
         self.assertEqual(len(az_m.tunes), n)
 
     def test_capture_and_solve_reports_the_error(self):

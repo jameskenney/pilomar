@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import settings
+from .horizon import Horizon
 from .engine import astro
 from .engine.catalog import Catalog, Target
 from .engine.centering import (Logbook, UnsafeTarget, apply_model_correction, center_target,
@@ -214,6 +215,9 @@ class PlateSolveService:
         except UnsafeTarget as e:
             raise RuntimeError(str(e)) from None
         check_cancel(job)
+        if self.horizon().blocked(*self._az_alt(target, site, astro.utcnow())):
+            print(f"Warning: {target.id} is behind your horizon mask ({self.horizon().describe()}); "
+                  "pictures may show the obstruction, not stars.")
         model, state = self._model()
         mount = self._mount(job)
         before = self.adapter.position()
@@ -295,7 +299,8 @@ class PlateSolveService:
             raise RuntimeError(res.reason)
         self._reanchor_ledger(model, state)
         if not self.adapter.observation_running():
-            self._preload_slack(target, mount, state, site)
+            last_err = res.iterations[-1].error if res.iterations else None
+            self._final_approach(target, mount, state, site, source, solver, last_err, job)
         if job:
             job.message = res.reason
         return {"success": res.success, "reason": res.reason, "final_error_deg": res.final_error,
@@ -320,36 +325,99 @@ class PlateSolveService:
         state.tune_az, state.tune_alt = new_az, new_alt
         state.save()
 
-    def _preload_slack(self, target: Target, mount, state: PointingState, site) -> None:
-        """Leave each gear pressed the way Pi-lomar will track, so tracking doesn't start by losing the slack.
-
-        Centring often ends with a small move against the sky's motion. When the observation starts,
-        Pi-lomar turns the motors the other way, and the first part of that turn only takes up the gear
-        slack: the camera lags by the slack (about 0.5 degree in azimuth on this build). Turning each
-        reversed motor by the slack now, in the tracking direction, takes it up without moving the
-        camera, and Tune moves don't change Pi-lomar's position. Nothing is added to the Tune ledger.
-        """
-        b_az, b_alt = backlash_settings(self.cfg)
-        if b_az <= 0 and b_alt <= 0:
-            return
+    def _tracking_dirs(self, target: Target, site) -> tuple[int, int]:
+        """Which way each motor will turn (+1/-1/0) while Pi-lomar tracks the target over the next 2 minutes."""
         now = astro.utcnow()
         alt1, az1 = astro.j2000_to_altaz(target.ra_deg, target.dec_deg, site, now)
-        alt2, az2 = astro.j2000_to_altaz(target.ra_deg, target.dec_deg, site,
-                                         now + timedelta(seconds=120))
-        sign = lambda x, small: (x > small) - (x < -small)
-        track_az = sign(((az2 - az1 + 180) % 360) - 180, 0.005)
-        track_alt = sign(alt2 - alt1, 0.005)
-        m = self.cfg["mount"]
-        steps_az = steps_alt = 0
-        if b_az > 0 and track_az and state.dir_az and track_az != state.dir_az:
-            steps_az = track_az * int(round(b_az * float(m.get("steps_per_degree_az", 1066.67))))
-        if b_alt > 0 and track_alt and state.dir_alt and track_alt != state.dir_alt:
-            steps_alt = track_alt * int(round(b_alt * float(m.get("steps_per_degree_alt", 1066.67))))
-        if not steps_az and not steps_alt:
+        alt2, az2 = astro.j2000_to_altaz(target.ra_deg, target.dec_deg, site, now + timedelta(seconds=120))
+        sign = lambda x: (x > 0.005) - (x < -0.005)
+        return sign(((az2 - az1 + 180) % 360) - 180), sign(alt2 - alt1)
+
+    def _final_approach(self, target: Target, mount, state: PointingState, site, source, solver,
+                        last_err: dict | None, job=None) -> None:
+        """Finish with each gear pressed the way Pi-lomar will track, checked with a picture.
+
+        Centring often ends with a move against the sky's motion. When the observation starts, Pi-lomar
+        turns the motors the other way, and the first part of that turn only takes up the gear slack, so
+        the camera starts behind the target. On the sky test the azimuth slack was about 1 degree, not
+        the 0.52 setting, so simply turning by the setting left the gear floating in the gap (M37 began
+        0.29 degree behind). So, on each axis that would reverse:
+
+        1. Tune a further approach_deg against the tracking direction (same way as the last move: exact).
+        2. Tune back by approach_deg plus the slack setting. The gear engages; the camera ends behind the
+           start by however much the real slack is bigger than the setting (or ahead, if smaller).
+        3. Take a picture. That difference is measured, Tuned out FORWARD (no reversal, so exact), and the
+           slack setting is updated from it, so next time step 2 lands right.
+
+        None of these moves end up moving the camera relative to the target, so the Tune record isn't changed.
+        """
+        if not self.cfg["pilomar"].get("final_approach", True):
             return
-        print("  Taking up gear slack in the tracking direction (the camera shouldn't move)...")
-        if mount.apply(Correction(0.0, 0.0, steps_az, steps_alt)):
-            state.set_dirs(track_az if steps_az else None, track_alt if steps_alt else None)
+        b_az, b_alt = backlash_settings(self.cfg)
+        t_az, t_alt = self._tracking_dirs(target, site)
+        rev_az = bool(t_az and state.dir_az and t_az != state.dir_az)
+        rev_alt = bool(t_alt and state.dir_alt and t_alt != state.dir_alt)
+        if not (rev_az or rev_alt):
+            return
+        d = float(self.cfg["pilomar"].get("approach_deg", 1.0))
+        print("  Final approach: back off and come forward, so the gears are pressed the way Pi-lomar tracks...")
+        back = mount.to_steps(-t_az * d if rev_az else 0.0, -t_alt * d if rev_alt else 0.0)
+        fwd = mount.to_steps(t_az * (d + b_az) if rev_az else 0.0, t_alt * (d + b_alt) if rev_alt else 0.0)
+        if not mount.apply(back) or not mount.apply(fwd):
+            raise Cancelled()
+        state.set_dirs(t_az if rev_az else None, t_alt if rev_alt else None)
+        cancellable_sleep(job)(float(self.cfg["centering"]["settle_s"]))
+        image, when = source.capture()
+        check_cancel(job)
+        hint = SolveHint(target.ra_deg, target.dec_deg, float(self.cfg["solver"]["search_radius_deg"]),
+                         expected_fov_width(self.cfg))
+        try:
+            sol = solve_with_fallback(solver, image, hint, True)
+        except SolveError as e:
+            print(f"  Final approach check picture didn't solve ({e}); the drift tracker will have to catch up.")
+            return
+        err = pointing_error(target, sol, site, when, mount.position())
+        before_az = float((last_err or {}).get("d_az_deg", 0.0))
+        before_alt = float((last_err or {}).get("d_alt_deg", 0.0))
+        corr_az = corr_alt = 0.0
+        learned = {}
+        for axis, rev, t, now_c, before_c, b in (("az", rev_az, t_az, err.d_az_deg, before_az, b_az),
+                                                  ("alt", rev_alt, t_alt, err.d_alt_deg, before_alt, b_alt)):
+            if not rev:
+                continue
+            lag = (now_c - before_c) * t          # > 0: the real slack is bigger than the setting.
+            learned[axis] = min(2.0, max(0.0, b + lag))
+            name = "azimuth" if axis == "az" else "altitude"
+            print(f"  {name}: slack setting {b:.3f}°, measured {learned[axis]:.3f}°")
+            if now_c * t > 0:                     # Behind the target: a forward Tune, no reversal.
+                if axis == "az":
+                    corr_az = now_c
+                else:
+                    corr_alt = now_c
+        small = float(self.cfg["centering"]["min_correction_deg"])
+        if abs(corr_az) >= small or abs(corr_alt) >= small:
+            print(f"  Closing the remaining gap forward: azimuth {corr_az:+.3f}°, altitude {corr_alt:+.3f}°")
+            if not mount.apply(mount.to_steps(corr_az, corr_alt)):
+                raise Cancelled()
+        self._learn_slack(learned)
+
+    def _learn_slack(self, measured: dict) -> None:
+        """Move the saved slack halfway to each new measurement (one picture is a noisy measurement)."""
+        if not measured:
+            return
+        p = Path(self.cfg["data_dir"]) / "backlash.json"
+        try:
+            d = json.loads(p.read_text()) if p.exists() else {}
+        except ValueError:
+            d = {}
+        b_az, b_alt = backlash_settings(self.cfg)
+        old = {"az": b_az, "alt": b_alt}
+        for axis, v in measured.items():
+            d[f"{axis}_deg"] = round(0.5 * old[axis] + 0.5 * v, 3)
+        d["learned_at"] = astro.utcnow().isoformat(timespec="seconds")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(d, indent=2))
+        print(f"  Gear slack setting now azimuth {d.get('az_deg', b_az):.3f}°, altitude {d.get('alt_deg', b_alt):.3f}°")
 
     def capture_and_solve(self, job=None, annotate: bool = True) -> dict:
         site, source, solver, mount, log = self._parts(job)
@@ -439,8 +507,12 @@ class PlateSolveService:
         site, source, solver, mount, log = self._parts(job)
         al = self.cfg.get("align", {})
         min_alt = float(min_alt if min_alt is not None else al.get("min_alt_deg", 30))
-        targets = choose_alignment_targets(Catalog(self.cfg["pilomar_root"]).all(), site,
-                                           astro.utcnow(), points, min_alt=min_alt,
+        now = astro.utcnow()
+        horizon = self.horizon()
+        candidates = [t for t in Catalog(self.cfg["pilomar_root"]).all()
+                      if not horizon.blocked(*self._az_alt(t, site, now))]
+        targets = choose_alignment_targets(candidates, site, now, points, min_alt=min_alt,
+                                           max_alt=float(al.get("max_alt_deg", 80)),
                                            az_range=al.get("az_range"))
         if len(targets) < 3:
             raise RuntimeError("fewer than 3 usable targets above the horizon")
@@ -456,6 +528,7 @@ class PlateSolveService:
         check_cancel(job)
         if model is None:
             raise RuntimeError(f"only {len(samples)} picture(s) solved; need at least 2")
+        model = self._safer_model(model, samples)
         model.save(Path(self.cfg["data_dir"]) / "pointing_model.json")
         log.event("model_fitted", model=model.to_dict())
         print(model.describe())
@@ -463,6 +536,41 @@ class PlateSolveService:
             job.message = f"Model fitted from {len(samples)} points: {model.rms_after_deg:.2f}° rms"
         return {"points": len(samples), "rms_before_deg": model.rms_before_deg,
                 "rms_after_deg": model.rms_after_deg, "description": model.describe()}
+
+    PLAUSIBLE_TERM_DEG = 3.0   # A home offset or tilt bigger than this is a bad fit, not a real mount error.
+
+    def _safer_model(self, model: PointingModel, samples) -> PointingModel:
+        """Drop the collimation (CA) and axes-not-square (NPAE) terms unless the stars can pin them down.
+
+        Both mostly change with altitude, so they need stars high AND low. On the first sky test 5 of 6
+        stars were at 39-49 degrees and one at 75: the 6-term fit gave IA +11.6, CA -21.4, NPAE +19.4
+        (terms cancelling each other), while the 4-term fit was a sensible 0.4 degrees.
+        """
+        from .engine.model import fit_model
+        extra = [t for t in ("CA", "NPAE") if t in model.params]
+        if not extra:
+            return model
+        alts = [s.mount_alt for s in samples]
+        high, low = sum(a >= 60 for a in alts), sum(a <= 45 for a in alts)
+        big = {t: v for t, v in model.params.items() if abs(v) > self.PLAUSIBLE_TERM_DEG}
+        why = None
+        if high < 2 or low < 2:
+            why = f"needs 2+ stars above 60° and 2+ below 45° (had {high} and {low})"
+        elif big:
+            why = "implausible terms " + ", ".join(f"{t} {v:+.1f}°" for t, v in big.items())
+        if why is None:
+            return model
+        simple = fit_model(samples, terms=["IA", "IE", "AN", "AW"])
+        print(f"Using the 4-term model, not {', '.join(extra)}: {why}.")
+        return simple
+
+    def horizon(self) -> Horizon:
+        return Horizon(self.cfg.get("horizon"))
+
+    @staticmethod
+    def _az_alt(target: Target, site, when) -> tuple[float, float]:
+        alt, az = astro.j2000_to_altaz(target.ra_deg, target.dec_deg, site, when)
+        return az, alt
 
     def backlash(self, job=None, move_deg: float = 2.0) -> dict:
         """Measure gear slack: Tune +2, -2, +2 degrees on each axis with a solve after each. The difference

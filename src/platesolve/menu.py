@@ -74,21 +74,24 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             if s.adapter.ask_session_complete():  # Pi-lomar's own question.
                 s.goto(name=name, session_complete=True, centre=True)
 
-    def capture_solve():
-        # Option 3. One picture with Pi-lomar's camera (simulated if the camera is disabled), solved and labelled.
-        show_result(s.capture_and_solve(annotate=True))
-
-    def solve_last():
-        # Option 4. Solves a picture Pi-lomar already took, eg the last light frame of an observation.
-        p = s.newest_picture()
-        if p is None:
-            print("No pictures found in Pi-lomar's data folder yet.")
-            return
-        print(f"Newest picture: {p}")
-        show_result(s.solve_last(annotate=True))
+    def solve_picture():
+        # Option 3. A new picture with Pi-lomar's camera (simulated if the camera is disabled), or the newest
+        # picture Pi-lomar already saved (eg the last light frame of an observation). Solved and labelled.
+        newest = s.newest_picture()
+        if newest is not None:
+            print(f"Newest saved picture: {newest}")
+        choice = _ask("1 Take a new picture   2 Solve the newest saved picture  [" +
+                      ("2" if newest is not None else "1") + "]: ", "2" if newest is not None else "1")
+        if choice == "2":
+            if newest is None:
+                print("No pictures found in Pi-lomar's data folder yet.")
+                return
+            show_result(s.solve_last(annotate=True))
+        elif choice == "1":
+            show_result(s.capture_and_solve(annotate=True))
 
     def align():
-        # Option 5. The result is used by every later GOTO from plate solving tools (and auto-centre).
+        # Option 4. The result is used by every later GOTO from plate solving tools (and auto-centre).
         print("Startup alignment: Pi-lomar visits about 6 stars or clusters spread over the sky,")
         print("plate-solves each, and fits the mount's fixed errors (home offsets, base tilt).")
         print("Takes 10-25 minutes. Don't Tune by hand meanwhile.")
@@ -104,7 +107,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(r["description"])
 
     def backlash():
-        # Option 6. Saved in data/platesolve/backlash.json and added to Tune moves that reverse a motor.
+        # Option 5. Saved in data/platesolve/backlash.json and added to Tune moves that reverse a motor.
         print("Measure gear slack: Tune +2°, -2°, +2° on each axis with a plate solve after each.")
         print("Point at clear sky 30-60° up first (GOTO any target). About 2 minutes.")
         if _ask("Start? [y/N] ").lower() != "y":
@@ -113,14 +116,14 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(f"Azimuth {r['az_deg']:.3f}°, altitude {r['alt_deg']:.3f}°. Re-run alignment afterwards.")
 
     def toggle_auto():
-        # Option 7. Saved in data/platesolve/config.json; the main menu's GOTO target checks it each time.
+        # Settings and status -> a. Saved in data/platesolve/config.json; the main menu's GOTO target checks it.
         on = not bool(s.cfg["pilomar"].get("auto_centre_after_goto"))
         s.set_auto_centre(on)
         print("Auto-centre after GOTO is now " + ("ON: main menu 'GOTO target' will centre "
                                                   "with a picture afterwards." if on else "OFF."))
 
     def web():
-        # Option 8. The web page runs in its own thread inside Pi-lomar, and stops when Pi-lomar exits.
+        # Option 6. The web page runs in its own thread inside Pi-lomar, and stops when Pi-lomar exits.
         if s.web and s.web.running():
             print(f"Web page is running at {s.web.url()}")
             if _ask("Stop it? [y/N] ").lower() == "y":
@@ -137,7 +140,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
                   " to require a PIN before the page can move the telescope.")
 
     def gps():
-        # Option 9. Reads the receiver in the background; changes the home location only when you answer y.
+        # Settings and status -> g. Reads the receiver in the background; changes the home location only when you answer y.
         if s.gps is None:
             print(f"GPS is off. Device: {s.cfg['gps']['device']} at {s.cfg['gps']['baud']} baud.")
             if _ask("Start reading the GPS now? [y/N] ").lower() != "y":
@@ -152,7 +155,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             s.use_gps_location()
 
     def status():
-        # Option 10. The same information as the web page's status, as text.
+        # Part of option 7. The same information as the web page's status, as text.
         st = s.status()
         print(f"Pi-lomar position : azimuth {st.get('az_deg')}°, altitude {st.get('alt_deg')}°")
         t = st.get("target") or {}
@@ -162,6 +165,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
                                        if m else "none yet (run alignment)"))
         print(f"Auto-centre       : {'on' if st['auto_centre'] else 'off'}")
         print(f"Web page          : {s.web.url() if s.web and s.web.running() else 'off'}")
+        print(f"Horizon mask      : {s.horizon().describe()}")
         print(f"Settings file     : {s.cfg['_config_file']}")
         ls = st.get("last_solution")
         if ls:
@@ -169,16 +173,24 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             print(f"Last solve        : {ls['time']}  RA {sol.get('ra_deg', 0):.3f}° "
                   f"Dec {sol.get('dec_deg', 0):+.3f}°  ({ls['image']})")
 
+    def settings_status():
+        # Option 7. Status, then the switches that are rarely changed (kept out of the main list).
+        status()
+        print()
+        print("a  Auto-centre after GOTO on/off    g  GPS location (optional)    Enter  back")
+        choice = _ask("Choose: ").lower()
+        if choice == "a":
+            toggle_auto()
+        elif choice == "g":
+            gps()
+
     options = {
         "Centre":     {"label": "Centre on current target",        "bold": True, "call": _friendly(centre)},
         "GotoCentre": {"label": "GOTO and centre a target",        "bold": True, "call": _friendly(goto_centre)},
-        "Capture":    {"label": "Take picture and solve",          "call": _friendly(capture_solve)},
-        "SolveLast":  {"label": "Solve newest picture",            "call": _friendly(solve_last), "break": True},
+        "Solve":      {"label": "Solve a picture",                 "call": _friendly(solve_picture), "break": True},
         "Align":      {"label": "Startup alignment",               "call": _friendly(align)},
         "Backlash":   {"label": "Measure gear slack (backlash)",   "call": _friendly(backlash), "break": True},
-        "AutoCentre": {"label": "Auto-centre after GOTO on/off",   "call": _friendly(toggle_auto)},
         "Web":        {"label": "Web page start/stop",             "call": _friendly(web)},
-        "Gps":        {"label": "GPS location (optional)",         "call": _friendly(gps)},
-        "Status":     {"label": "Plate solving status",            "call": _friendly(status)},
+        "Settings":   {"label": "Settings and status",             "call": _friendly(settings_status)},
     }
     return proceduremenu(options, "Plate solve tools", titlefg=titlefg, titlebg=titlebg)

@@ -45,6 +45,8 @@ PILOMAR_DEFAULTS: dict = {
 # The engine's tmux and 'advisor' back ends are not used inside Pi-lomar.
 ENGINE_OVERRIDES: dict = {
     "mount": {"backend": "pilomar"},
+    # Parts of the sky you can't see: [{"az_from": 200, "az_to": 260, "up_to_alt": 60}, ...]. See horizon.py.
+    "horizon": [],
     "capture": {"source": "pilomar"},
 }
 

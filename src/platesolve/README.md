@@ -20,16 +20,13 @@ The last option on Pi-lomar's main menu. Existing option numbers don't change.
 
 | Option | What it does |
 |---|---|
-| Centre on current target | Picture, plate solve, Tune, repeated until the target is within 0.1° of the centre. |
-| GOTO and centre a target | Type `m31`, `ngc 7000`, `Andromeda`, `jupiter` or co-ordinates (`10.68 41.27`). Refuses targets below 5° or within 30° of the Sun. |
-| Take picture and solve | One picture, its position, the error against Pi-lomar's position, and a labelled copy. |
-| Solve newest picture | The most recent picture Pi-lomar saved (preview or light frame). |
-| Startup alignment | Visits about 6 targets and fits the mount's fixed errors (home offsets, base tilt, axes not square). Later GOTOs are corrected automatically. 10–25 minutes. |
-| Measure gear slack (backlash) | Tune +2°, −2°, +2° on each axis with a solve after each. Point 30–60° up first. |
-| Auto-centre after GOTO on/off | When on, the main menu's GOTO target centres with a picture afterwards. Off by default. |
-| Web page start/stop | Starts the web page and shows its address. |
-| GPS location (optional) | Reads a GPS receiver; can copy its location into Pi-lomar's home setting. |
-| Plate solving status | Position, target, pointing model, settings file. |
+| 1 Centre on current target | A fresh GOTO (Pi-lomar's position goes stale at its menu), then picture, plate solve, Tune, repeated until the target is within 0.1°. Ends with the gears pressed the way Pi-lomar will track, checked with one more picture. |
+| 2 GOTO and centre a target | Type `m31`, `ngc 7000`, `Andromeda`, `jupiter` or co-ordinates (`10.68 41.27`). Refuses targets below 5° or within 30° of the Sun; warns about targets behind your horizon mask. |
+| 3 Solve a picture | Take a new picture, or solve the newest one Pi-lomar saved (preview or light frame): position, error, and a labelled copy. |
+| 4 Startup alignment | Visits about 6 targets clear of your horizon mask and fits the mount's fixed errors (home offsets, base tilt, axes not square). Later GOTOs are corrected automatically. 10–25 minutes. |
+| 5 Measure gear slack (backlash) | Tune +2°, −2°, +2° on each axis with a solve after each. Point 30–60° up first. Centring keeps refining it afterwards. |
+| 6 Web page start/stop | Starts the web page and shows its address. |
+| 7 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off and the optional GPS. |
 
 Pictures use Pi-lomar's camera with a 2 s exposure at gain 8 (change in the settings file). With Pi-lomar's camera disabled, Pi-lomar draws a simulated star field instead, so everything can be tried indoors.
 
@@ -53,7 +50,7 @@ The terminal and the web page take turns. While a menu option is open at Pi-loma
 For a GPS receiver such as the Adafruit Ultimate GPS Breakout on the Pi's UART5 (GPIO 12 TX, GPIO 13 RX, broken out on the Pi-lomar PCB):
 
 1. Add `dtoverlay=uart5` to `/boot/firmware/config.txt` and reboot. The receiver appears as `/dev/ttyAMA5`.
-2. Plate solve tools → GPS location, or set `"gps": {"enabled": true}`.
+2. Plate solve tools → Settings and status → `g`, or set `"gps": {"enabled": true}`.
 
 It shows the fix, the number of satellites and how far the Pi's clock is from GPS time. A clock that is a minute out shifts the sky by a quarter of a degree, which matters at a dark site without internet. The location is copied into Pi-lomar only when you ask (menu, or "Use GPS as home location" on the web page).
 
@@ -68,6 +65,21 @@ It shows the fix, the number of satellites and how far the Pi's clock is from GP
   "centering": {"tolerance_deg": 0.05}
 }
 ```
+
+### Horizon mask
+
+Tell it which parts of your sky are blocked (trees, houses, hills). Each entry blocks the sky from `az_from` clockwise to `az_to`, from the horizon up to `up_to_alt`:
+
+```json
+{
+  "horizon": [
+    {"az_from": 200, "az_to": 260, "up_to_alt": 60},
+    {"az_from": 340, "az_to": 20,  "up_to_alt": 35}
+  ]
+}
+```
+
+Startup alignment won't pick stars behind it, and a GOTO into it gets a warning (not a refusal: you know your sky).
 
 All settings and their defaults: `settings.py` (Pi-lomar ones) and `engine/config.py` (plate solving). Steps per degree and the lens come from Pi-lomar automatically.
 
