@@ -139,6 +139,23 @@ class ServiceTest(Base):
             pass
         self.assertEqual(len(calls), 1)
 
+    def test_long_goto_is_followed_by_a_short_one(self):
+        calls = []
+        real = self.adapter.goto_current
+
+        def slow_goto():
+            calls.append(1)
+            time.sleep(0.05)
+            return real()
+        self.adapter.goto_current = slow_goto
+        self.service.cfg["pilomar"]["regoto_after_s"] = 0.01
+        self.service.goto(name=POLARIS, centre=False)
+        self.assertEqual(len(calls), 2)
+        calls.clear()
+        self.service.cfg["pilomar"]["regoto_after_s"] = 60
+        self.service.goto(centre=False)
+        self.assertEqual(len(calls), 1)
+
     def test_slack_is_taken_up_in_the_tracking_direction(self):
         from platesolve.engine.catalog import Target
         from platesolve.engine.model import PointingState

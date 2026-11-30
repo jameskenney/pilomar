@@ -11,6 +11,7 @@ All Pi-lomar access goes through ``self.adapter`` (pilomar_adapter.PilomarAdapte
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -217,8 +218,17 @@ class PlateSolveService:
         mount = self._mount(job)
         before = self.adapter.position()
         print(f"GOTO {target.id}: Pi-lomar is moving the telescope...")
+        started = time.monotonic()
         if not self.adapter.goto_current():
             raise RuntimeError("Pi-lomar's GOTO didn't complete (see Pi-lomar's log)")
+        # Pi-lomar works out the target's position when the GOTO starts. A long slew (from home it can take
+        # minutes) ends where the target WAS; the sky turns 0.25 degree a minute. A second, short GOTO catches up.
+        long_s = float(self.cfg["pilomar"].get("regoto_after_s", 30))
+        if long_s > 0 and time.monotonic() - started > long_s:
+            check_cancel(job)
+            print(f"  That took {time.monotonic() - started:.0f} s; a short second GOTO to catch up with the sky...")
+            if not self.adapter.goto_current():
+                raise RuntimeError("Pi-lomar's second GOTO didn't complete (see Pi-lomar's log)")
         after = self.adapter.position()
         # Which way each motor turned to get here: the gear slack correction for the next Tune depends on it.
         sign = lambda x: (x > 0.01) - (x < -0.01)

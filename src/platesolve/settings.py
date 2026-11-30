@@ -18,6 +18,7 @@ PILOMAR_DEFAULTS: dict = {
     "pilomar": {
         # After Pi-lomar's own GOTO target, take a picture and centre it.
         "auto_centre_after_goto": False,
+        "regoto_after_s": 30,           # A GOTO longer than this is followed by a short second GOTO (0 = never).
         # Picture used for plate solving, taken with Pi-lomar's camera settings.
         "capture": {"exposure_s": 2.0, "gain": 8.0},
         # Wait this long for a Tune move to be acknowledged by the microcontroller.
