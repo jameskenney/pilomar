@@ -196,3 +196,54 @@ html.night .stop { color: var(--sky); }
   .views { margin-left: 0; gap: 0; }
   .view-btn, .night-btn { padding: .3rem .55rem; }
 }
+
+/* ---- web app: Observe and Tools ---- */
+.observe-view, .tools-view { display: grid; gap: 1.25rem; padding: 1.25rem; max-width: 760px; margin: 0 auto; }
+.card { background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; display: grid; gap: .75rem; }
+.card h2 { font-size: 1.05rem; font-weight: 600; }
+.obs-target { color: var(--ink-2); }
+.obs-progress { font-size: 1.5rem; font-weight: 600; line-height: 1.2; }
+.obs-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.obs-buttons button { padding: .9rem 1rem; text-align: center; }
+.obs-latest { margin: 0; }
+.obs-latest img { width: 100%; border-radius: var(--radius); border: 1px solid var(--line); display: block; background: #000; }
+.session-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; align-items: end; }
+.session-form label { display: grid; gap: .3rem; color: var(--ink-2); font-size: .9rem; }
+.session-form .field { display: flex; align-items: center; gap: .35rem; }
+.session-form input { width: 100%; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .7rem; color: var(--ink); font-size: 1.05rem; }
+.session-form .unit { color: var(--ink-2); }
+.session-form button { text-align: center; }
+.cal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .6rem; }
+.cal-grid button { display: grid; gap: .15rem; font-weight: 600; }
+.cal-grid button span { font-weight: 400; font-size: .8rem; color: var(--ink-2); }
+.menu-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .45rem; }
+.menu-list button { font-size: .95rem; padding: .6rem .8rem; }
+.menu-list button .n { color: var(--ink-2); font-variant-numeric: tabular-nums; margin-right: .4rem; }
+.con-log { margin: 0; max-height: 50vh; min-height: 8rem; overflow: auto; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .7rem .8rem; font-family: "DejaVu Sans Mono", "Menlo", "Consolas", monospace; font-size: .78rem; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.con-form { display: grid; gap: .4rem; }
+.con-q { font-weight: 600; color: var(--brass); }
+.con-row { display: flex; gap: .4rem; }
+.con-row input { flex: 1; min-width: 0; background: var(--sky); border: 1px solid var(--brass); border-radius: var(--radius); padding: .6rem .7rem; color: var(--ink); }
+.ask { width: min(92vw, 30rem); }
+.ask-from { color: var(--ink-2); font-size: .85rem; }
+.ask-text { font-size: 1.15rem; font-weight: 600; margin: .3rem 0 .8rem; }
+.ask-form { display: flex; gap: .4rem; margin-top: .6rem; }
+.ask-form input { flex: 1; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .7rem; color: var(--ink); }
+.ask-enter { width: 100%; margin-top: .6rem; text-align: center; color: var(--ink-2); }
+/* Five tabs: on phones the tabs get their own scrolling row under the name and Night. */
+@media (max-width: 560px) {
+  .bar { flex-wrap: wrap; }
+  .views { order: 3; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .views::-webkit-scrollbar { display: none; }
+  .night-btn { margin-left: auto; }
+}
+/* Keep the web app's grids inside a phone's width (a min-content child otherwise widens the page). */
+.observe-view, .tools-view { grid-template-columns: minmax(0, 1fr); }
+.card { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.con-row input, .ask-form input { width: 100%; }
+.menu-list { grid-template-columns: repeat(auto-fill, minmax(min(11rem, 100%), 1fr)); }
+.session-form { grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); }
+.cal-grid { grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr)); }
+.menu-list { grid-template-columns: repeat(auto-fill, minmax(min(9.5rem, 100%), 1fr)); }
+.con-log { white-space: pre; overflow-wrap: normal; overflow-x: auto; }  /* Keep Pi-lomar's menu columns; scroll sideways. */

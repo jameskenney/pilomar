@@ -311,6 +311,47 @@ class PilomarAdapter:
         except PilomarMissing:
             return False
 
+    # ------------------------------------------------------------------ Pi-lomar's own menu, from the web app
+
+    # Options the web app can't run usefully: they open their own window on the Pi's desktop.
+    WINDOW_ONLY = {"AuroraForecast": "opens its own window on the Pi's desktop"}
+
+    def menu_options(self) -> list[dict]:
+        """Pi-lomar's main menu options in order, as the web app lists them (not our own Plate solve tools)."""
+        out = []
+        for key, opt in self._g("MainMenuOptions").items():
+            if key == "PlateSolveMenu":
+                continue
+            out.append({"key": key, "label": opt.get("label", key),
+                        "unavailable": self.WINDOW_ONLY.get(key)})
+        return out
+
+    def run_menu_option(self, key: str) -> None:
+        """Run one of Pi-lomar's main menu options as the terminal would, call then postcall.
+
+        Its questions go through input(): remote_io answers them from the page when this runs in a web job.
+        """
+        opts = self._g("MainMenuOptions")
+        if key not in opts or key == "PlateSolveMenu":
+            raise ValueError(f"no main menu option '{key}'")
+        if key in self.WINDOW_ONLY:
+            raise RuntimeError(f"{opts[key].get('label', key)} {self.WINDOW_ONLY[key]}; use it at the Pi")
+        if key == "OvernightForecast":
+            self._g("OvernightForecast")(independent=False)  # In this output, not a new terminal window.
+            return
+        opts[key]["call"]()
+        post = opts[key].get("postcall")
+        if post:
+            post()
+
+    def session_settings(self) -> dict:
+        """Exposure and batch sizes, as Pi-lomar's main menu options 6, 7 and 8 set them."""
+        p = self._g("Parameters")
+        cam = self.g.get("CameraInUse")
+        return {"exposure_s": getattr(cam, "ExposureSeconds", None),
+                "batch_size": getattr(p, "BatchSize", None),
+                "control_batch_size": getattr(p, "ControlBatchSize", None)}
+
     def press_key(self, key: str) -> None:
         """Queue a key for Pi-lomar's observation screen (x = stop, p = preview...)."""
         self.remote_keys.append(key)
@@ -437,6 +478,7 @@ def install(g: dict) -> None:
         goto = options.get("GotoTarget")
         if goto is not None and "postcall" not in goto:
             goto["postcall"] = _service.after_menu_goto
+        _service.remote.install(g)  # Web jobs answer Pi-lomar's questions on the page (remote_io.py).
         _service.start_background()
     except Exception as e:  # Report and carry on: Pi-lomar must still start.
         _service = None

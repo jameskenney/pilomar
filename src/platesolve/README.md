@@ -38,9 +38,14 @@ From Plate solve tools → Web page, or set `"web": {"enabled": true}` to start 
 - A sky dial: horizon at the edge, overhead in the middle, north up, as if looking down on the observatory. It shows the camera, the target, the last plate solve, the Moon and the Sun.
 - GOTO with centring, centre, solve, alignment, gear slack, a nudge pad, home.
 - While an observation runs: preview, tracking on/off, longer or shorter exposure (the same keys as Pi-lomar's observation screen).
+- Observe: begin and stop an observation, its progress and newest picture; exposure, light frames and calibration frames; darks, flats, bias and dark flats.
+- Focus: the live focus meter.
 - Pictures: every session's pictures with thumbnails and a full-size viewer.
+- Tools: every option of Pi-lomar's main menu, as at the terminal, with its output.
 - Night: red night-vision mode.
 - Stop: always available. It stops a running observation (like pressing `x`), stops a plate-solving job, or tells the motors to stop.
+
+**Pi-lomar's questions on the page.** Observe and Tools run Pi-lomar's own menu options (Begin observation, Set exposure time, Take dark frame set, Camera tools...), so its own checks and limits still apply. Whatever it asks ("Is this session complete? [y/N]", "[RETURN] to begin", "Choose option") appears on the page, and the option waits for your answer. The forms answer the obvious ones for you: the exposure you typed answers "New exposure time", Begin observation answers "OK to start". Stop ends a wait. Only the web job is answered this way; the terminal's own questions stay at the terminal. Aurora forecast opens its own window on the Pi's desktop, so it isn't available from the page.
 
 The terminal and the web page take turns. While a menu option is open at Pi-lomar's terminal, the page waits; while the page is running something, a terminal menu option waits for it (and says so).
 

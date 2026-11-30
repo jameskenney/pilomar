@@ -49,6 +49,8 @@ class PlateSolveService:
         self.gate = Gate()  # Who may move the motors right now: the terminal or one web job (jobs.py).
         self.jobs = JobRunner(self.gate, logger=lambda text: adapter.log(text))  # Web jobs; their output also goes to Pi-lomar's log.
         self.focus_meter = None  # The live focus meter's readings, for the web page.
+        from .remote_io import RemoteIO
+        self.remote = RemoteIO()  # Answers Pi-lomar's input() questions from the web page in web jobs.
         self.last_solution: dict | None = None  # Shown on the web page and in Plate solving status.
         self.web = None
         self.gps = None
@@ -685,10 +687,18 @@ class PlateSolveService:
         otherwise the microcontroller is told to stop both motors.
         """
         said = []
+        j = self.jobs.current
+        web_obs = bool(j and j.state == "running" and j.name == "Observation" and j.console is not None)
         if self.adapter.observation_running():
+            if web_obs:
+                # Started from the page: Pi-lomar's 'Do you want to stop this observation?' gets yes here,
+                # and the observation ends its own way. Cancelling the job instead would interrupt it.
+                j.console.expect(r"stop this observation", "y")
             self.adapter.press_key("x")
             said.append("observation stopping (as if 'x' was pressed)")
-        if self.jobs.cancel():
+        if web_obs and self.adapter.observation_running():
+            pass  # Ending through Pi-lomar's own question (above).
+        elif self.jobs.cancel():
             said.append(f"'{self.jobs.current.name}' stopping")
         if not said:
             self.adapter.stop_motors()
@@ -734,8 +744,20 @@ class PlateSolveService:
 
     # ------------------------------------------------------------------ status
 
-    def newest_picture(self) -> Path | None:
-        """Newest jpg in any campaign_*/session_*/<type>/ folder, skipping our own labelled and cleaned copies."""
+    def newest_picture(self, max_age_s: float = 0.0) -> Path | None:
+        """Newest jpg in any campaign_*/session_*/<type>/ folder, skipping our own labelled and cleaned copies.
+
+        max_age_s > 0 reuses an answer that young (the web page asks every second or so, and a night's
+        sessions can hold thousands of pictures).
+        """
+        cached = getattr(self, "_newest_cache", None)
+        if max_age_s > 0 and cached and time.monotonic() - cached[0] < max_age_s:
+            return cached[1]
+        best = self._find_newest_picture()
+        self._newest_cache = (time.monotonic(), best)
+        return best
+
+    def _find_newest_picture(self) -> Path | None:
         best, best_t = None, 0.0
         root = self.adapter.data_root
         for p in list(root.glob("campaign_*/session_*/*/*.jpg")):
@@ -749,6 +771,50 @@ class PlateSolveService:
             if t > best_t:
                 best, best_t = p, t
         return best
+
+    # ------------------------------------------------------------------ Pi-lomar's own options, from the web app
+
+    def run_pilomar(self, job, key: str, scripted=None):
+        """Run a Pi-lomar main menu option in a web job; its questions appear on the page."""
+        return self.remote.run(job, self.adapter.run_menu_option, key, scripted=scripted)
+
+    def answer(self, job_id: int, text: str) -> None:
+        j = self.jobs.current
+        if j is None or j.id != int(job_id) or j.state != "running" or j.console is None:
+            raise RuntimeError("that job isn't waiting for an answer any more")
+        if j.prompt is None:
+            raise RuntimeError("Pi-lomar isn't asking anything right now")
+        j.console.answer(text)
+
+    def apply_session(self, job, exposure_s=None, batch_size=None, control_batch_size=None,
+                      session_complete: bool = False) -> dict:
+        """Change exposure and batch sizes through Pi-lomar's own options 6, 7 and 8.
+
+        Their own questions are answered from the form; Pi-lomar's own checks (limits, 'Is this session
+        complete?') still apply. 'Session complete' is only answered yes when the page said so; otherwise
+        that question is shown on the page.
+        """
+        now = self.adapter.session_settings()
+        complete = [("Is this session complete", "y")] if session_complete else []
+        if exposure_s is not None and float(exposure_s) != float(now["exposure_s"] or 0):
+            self.run_pilomar(job, "SetExposureTime",
+                             scripted=complete + [("New exposure time", f"{float(exposure_s):g}")])
+        if batch_size is not None and int(batch_size) != now["batch_size"]:
+            self.run_pilomar(job, "SetLightBatchSize",
+                             scripted=[("Light images batch size", str(int(batch_size)))])
+        if control_batch_size is not None and int(control_batch_size) != now["control_batch_size"]:
+            self.run_pilomar(job, "SetControlBatchSize",
+                             scripted=[("Control batch size", str(int(control_batch_size)))])
+        after = self.adapter.session_settings()
+        job.message = (f"Exposure {after['exposure_s']:g} s, light batch {after['batch_size']}, "
+                       f"control batch {after['control_batch_size']}")
+        return after
+
+    def begin_observation(self, job) -> None:
+        """Pi-lomar's Begin observation, with its 'OK to start?' answered by pressing Start on the page."""
+        if self.adapter.observation_running():
+            raise RuntimeError("an observation is already running")
+        self.run_pilomar(job, "BeginObservation", scripted=[("OK to start observation", "y")])
 
     # ------------------------------------------------------------------ live focus meter
 
@@ -826,6 +892,20 @@ class PlateSolveService:
         out.update(a.status_extra())
         if self.gps is not None:
             out["gps"] = self.gps.fix()
+        try:
+            out["session"] = a.session_settings()
+        except Exception:
+            pass
+        try:
+            out["menu"] = a.menu_options()
+        except Exception:
+            pass
+        newest = self.newest_picture(max_age_s=4.0)
+        if newest is not None:
+            try:
+                out["newest_picture"] = str(newest.relative_to(a.data_root))
+            except ValueError:
+                pass
         meter = getattr(self, "focus_meter", None)
         if meter is not None:
             out["focus"] = meter.state()

@@ -55,6 +55,20 @@ function askConfirm(text) {
   });
 }
 
+function askYes(text, yesLabel) {
+  return new Promise((resolve) => {
+    const d = $("confirm");
+    const yes = $("confirm-yes"), no = $("confirm-no");
+    const labels = [yes.textContent, no.textContent];
+    $("confirm-text").textContent = text;
+    yes.textContent = yesLabel; no.textContent = "Cancel";
+    const done = (v) => { d.close(); yes.onclick = no.onclick = null; [yes.textContent, no.textContent] = labels; resolve(v); };
+    yes.onclick = () => done(true);
+    no.onclick = () => done(false);
+    d.showModal();
+  });
+}
+
 function askPin() {
   return new Promise((resolve) => {
     const d = $("pin");
@@ -213,6 +227,9 @@ function render(st) {
   }
   drawDial(st);
   renderFocus(st.focus);
+  renderObserve(st);
+  renderTools(st);
+  renderAsk(st);
 }
 
 // ---------------------------------------------------------------- live focus meter
@@ -262,6 +279,118 @@ function renderFocus(f) {
   }
 }
 
+// ---------------------------------------------------------------- web app: Observe and Tools
+
+let sessionDirty = false;
+let answeredKey = "";
+
+function lightCount(text) { const m = /light=(\d+)/.exec(text || ""); return m ? Number(m[1]) : 0; }
+
+function renderObserve(st) {
+  const t = st.target;
+  $("obs-target").textContent = t
+    ? "Target " + t.name + (t.alt_deg !== undefined ? (t.alt_deg > 0 ? `, ${fmt(t.alt_deg, 1)}° up` : ", below the horizon") : "")
+    : "No target yet: choose one on the Sky tab.";
+  const job = st.job;
+  const running = !!st.observation_running;
+  const webObs = !!(job && job.state === "running" && job.name === "Observation");
+  const ses = st.session || {};
+  const n = lightCount(st.session_images);
+  $("obs-progress").textContent = running
+    ? `${n}${ses.batch_size ? " of " + ses.batch_size : ""} light frames` + (ses.exposure_s ? ` · ${ses.exposure_s} s each` : "")
+    : webObs ? "Starting…" : "Not running";
+  $("obs-start").disabled = busyNow || running;
+  $("obs-stop").disabled = !running && !webObs;
+  $("obs-keys-2").hidden = !running;
+  const form = $("session-form");
+  if (!sessionDirty && !form.contains(document.activeElement)) {
+    if (ses.exposure_s !== undefined && ses.exposure_s !== null) $("s-exposure").value = ses.exposure_s;
+    if (ses.batch_size !== undefined && ses.batch_size !== null) $("s-batch").value = ses.batch_size;
+    if (ses.control_batch_size !== undefined && ses.control_batch_size !== null) $("s-control").value = ses.control_batch_size;
+  }
+  document.querySelectorAll("#session-form button, [data-pilomar]").forEach((b) => { b.disabled = busyNow; });
+  const fig = $("obs-latest");
+  if (st.newest_picture) {
+    fig.hidden = false;
+    const src = "/thumb?path=" + encodeURIComponent(st.newest_picture);
+    const img = $("obs-latest-img");
+    if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+    $("obs-latest-link").href = "/picture?path=" + encodeURIComponent(st.newest_picture);
+    $("obs-latest-cap").textContent = "Newest picture: " + st.newest_picture.split("/").pop();
+  } else fig.hidden = true;
+}
+
+function renderTools(st) {
+  const list = $("menu-list");
+  const menu = st.menu || [];
+  if (list.dataset.keys !== menu.map((o) => o.key).join(",")) {
+    list.replaceChildren(...menu.map((o, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.pilomar = o.key;
+      if (o.unavailable) { b.dataset.unavailable = "1"; b.title = o.label + " " + o.unavailable; }
+      const num = document.createElement("span");
+      num.className = "n"; num.textContent = String(i + 1);
+      b.append(num, o.label);
+      b.onclick = () => runPilomar(o.key);
+      return b;
+    }));
+    list.dataset.keys = menu.map((o) => o.key).join(",");
+  }
+  list.querySelectorAll("button").forEach((b) => { b.disabled = busyNow || !!b.dataset.unavailable; });
+  const job = st.job;
+  const log = $("con-log");
+  if (job) {
+    $("con-h").textContent = "Output: " + job.name + (job.state === "running" ? "…" : ` (${job.message || job.state})`);
+    const key = job.id + ":" + job.log.length;
+    if (log.dataset.key !== key) {
+      const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+      log.textContent = job.log.join("\n");
+      if (atEnd) log.scrollTop = log.scrollHeight;
+      log.dataset.key = key;
+    }
+  }
+  const asking = !!(job && job.state === "running" && job.prompt);
+  const form = $("con-form");
+  if (form.hidden === asking) {
+    form.hidden = !asking;
+    if (asking && !$("view-tools").hidden) $("con-input").focus();
+  }
+  if (asking) $("con-q").textContent = job.prompt;
+}
+
+function promptKey(job) { return job ? `${job.id}|${job.prompt}|${job.log.length}` : ""; }
+
+function renderAsk(st) {
+  const d = $("ask");
+  const job = st.job;
+  const asking = !!(job && job.state === "running" && job.prompt);
+  const onTools = !$("view-tools").hidden;
+  if (!asking || onTools || promptKey(job) === answeredKey) {
+    if (d.open && (!asking || onTools)) d.close();
+    return;
+  }
+  $("ask-text").textContent = job.prompt;
+  const yn = /\[\s*y\s*\/\s*n\s*\]/i.test(job.prompt);
+  $("ask-yn").hidden = !yn;
+  $("ask-form").hidden = yn;
+  if (!d.open) { $("ask-input").value = ""; d.showModal(); }
+}
+
+async function answerPrompt(text) {
+  const job = status && status.job;
+  if (!job) return;
+  answeredKey = promptKey(job);
+  if ($("ask").open) $("ask").close();
+  await post("answer", { job: job.id, text });
+}
+
+async function runPilomar(key) {
+  const o = ((status && status.menu) || []).find((m) => m.key === key);
+  const r = await post("pilomar", { key });
+  if (r && r.job && $("view-tools").hidden && !(o && /Take .* set/.test(o.label))) showView("tools");
+}
+
 let timer = null;
 async function refresh() {
   clearTimeout(timer);
@@ -274,7 +403,8 @@ async function refresh() {
   }
   const running = status && status.job && status.job.state === "running";
   const focusing = status && status.focus && status.focus.running;
-  timer = setTimeout(refresh, focusing ? 600 : running ? 1000 : 3000);
+  const asking = status && status.job && status.job.prompt;
+  timer = setTimeout(refresh, focusing || asking ? 600 : running ? 1000 : 3000);
 }
 
 // ---------------------------------------------------------------- pictures (after jabb1123's gallery)
@@ -339,9 +469,8 @@ function setNight(on) {
 
 function showView(name) {
   document.querySelectorAll(".view-btn").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === name)));
-  $("view-sky").hidden = name !== "sky";
-  $("view-pictures").hidden = name !== "pictures";
-  $("view-focus").hidden = name !== "focus";
+  for (const v of ["sky", "observe", "focus", "pictures", "tools"]) $("view-" + v).hidden = name !== v;
+  if (status) render(status);
   if (name === "pictures") loadSessions();
 }
 
@@ -377,6 +506,27 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-key]").forEach((b) => { b.onclick = () => post("key", { key: b.dataset.key }); });
   $("auto-centre").onchange = (e) => post("auto-centre", { on: e.target.checked });
   $("stop").onclick = () => post("stop");
+  $("obs-start").onclick = async () => {
+    const ses = (status && status.session) || {};
+    const t = status && status.target;
+    const text = `Begin observing ${t ? t.name : "the current target"}: ${ses.batch_size ?? "?"} light frames of ${ses.exposure_s ?? "?"} s?`;
+    if (await askYes(text, "Begin")) post("observe");
+  };
+  $("obs-stop").onclick = () => post("stop");
+  $("session-form").oninput = () => { sessionDirty = true; };
+  $("session-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await post("session", { exposure_s: $("s-exposure").value, batch_size: $("s-batch").value,
+                                      control_batch_size: $("s-control").value });
+    if (r) sessionDirty = false;
+  };
+  document.querySelectorAll("#view-observe [data-pilomar]").forEach((b) => { b.onclick = () => runPilomar(b.dataset.pilomar); });
+  document.querySelectorAll("#ask-yn [data-ans]").forEach((b) => { b.onclick = () => answerPrompt(b.dataset.ans); });
+  $("ask-form").onsubmit = (e) => { e.preventDefault(); answerPrompt($("ask-input").value); };
+  $("ask-enter").onclick = () => answerPrompt("");
+  $("ask-tools").onclick = () => { $("ask").close(); showView("tools"); };
+  $("con-form").onsubmit = (e) => { e.preventDefault(); const v = $("con-input").value; $("con-input").value = ""; answerPrompt(v); };
+  $("con-enter").onclick = () => answerPrompt("");
   $("f-start").onclick = () => post("focus");
   $("f-stop").onclick = () => post("stop");
 

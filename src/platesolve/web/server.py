@@ -77,6 +77,12 @@ class WebServer:
 
     # ------------------------------------------------------------------ actions
 
+    def _menu_label(self, key: str) -> str:
+        for o in self.service.adapter.menu_options():
+            if o["key"] == key:
+                return o["label"]
+        raise ValueError(f"no main menu option '{key}'")
+
     def actions(self):
         s = self.service
         return {
@@ -92,12 +98,34 @@ class WebServer:
                 "min_alt": float(b.get("min_alt", 30)), "session_complete": bool(b.get("session_complete"))}), True),
             "backlash": ("Measure gear slack", lambda b: ("job", s.backlash, {}), True),
             "focus": ("Focus meter", lambda b: ("job", s.focus_live, {}), False),  # Doesn't move anything.
+            # The web app: Pi-lomar's own options, their questions answered on the page (remote_io.py).
+            "session": ("Session settings", lambda b: ("job", s.apply_session, {
+                "exposure_s": _num(b, "exposure_s"), "batch_size": _num(b, "batch_size", int),
+                "control_batch_size": _num(b, "control_batch_size", int),
+                "session_complete": bool(b.get("session_complete"))}), True),
+            "observe": ("Observation", lambda b: ("job", s.begin_observation, {}), True),
+            "pilomar": (lambda b: self._menu_label(_text(b, "key")),
+                        lambda b: ("job", s.run_pilomar, {"key": _text(b, "key")}), True),
             "nudge": ("Nudge", lambda b: ("job", s.nudge, {"d_az_deg": float(b.get("d_az", 0)),
                                                         "d_alt_deg": float(b.get("d_alt", 0))}), True),
             "home": ("Home motors", lambda b: ("job", s.home, {}), True),
             "auto-centre": (None, lambda b: {"auto_centre": s.set_auto_centre(bool(b.get("on")))}, True),
             "gps-use": (None, lambda b: s.use_gps_location(), True),
         }
+
+
+def _num(body: dict, key: str, kind=float):
+    """An optional number from the page: None when missing or blank."""
+    v = body.get(key)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    try:
+        n = kind(float(v))
+    except (TypeError, ValueError):
+        raise ValueError(f"'{key}' must be a number") from None
+    if n < 0 or n > 100000:
+        raise ValueError(f"'{key}' is out of range")
+    return n
 
 
 def _text(body: dict, key: str, default=None) -> str:
@@ -251,21 +279,39 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "check-pin":
             return self._json(200, {"ok": self._pin_ok()})
 
+        if name == "answer":  # Answers the question the running job is waiting on: allowed while busy.
+            if not self._pin_ok():
+                return self._error(401, "PIN needed", pin=True)
+            try:
+                s.answer(int(body.get("job", 0)), str(body.get("text", ""))[:200])
+            except (RuntimeError, ValueError) as e:
+                return self._error(409, str(e))
+            return self._json(200, {"message": "Answered"})
+
         if name == "key":
             if not self._pin_ok():
                 return self._error(401, "PIN needed", pin=True)
             key = str(body.get("key", ""))
-            if key not in OBSERVATION_KEYS:
+            j = s.jobs.current
+            web_observation = bool(j and j.state == "running" and j.name == "Observation")
+            # 'x' (stop) only for an observation started here: Pi-lomar then asks 'stop?' on this page,
+            # not at a terminal nobody may be watching.
+            if key not in OBSERVATION_KEYS and not (key == "x" and web_observation):
                 return self._error(400, "unknown key")
             if not s.adapter.observation_running():
                 return self._error(409, "no observation is running")
             s.adapter.press_key(key)
-            return self._json(200, {"message": f"Sent '{key}' ({OBSERVATION_KEYS[key]})"})
+            return self._json(200, {"message": f"Sent '{key}' ({OBSERVATION_KEYS.get(key, 'stop')})"})
 
         actions = self.app.actions()
         if name not in actions:
             return self._error(404, "unknown action")
         job_name, func, needs_pin = actions[name]
+        if callable(job_name):
+            try:
+                job_name = job_name(body)
+            except ValueError as e:
+                return self._error(400, str(e))
         if needs_pin and not self._pin_ok():
             return self._error(401, "PIN needed", pin=True)
         busy = s.gate.owner

@@ -14,8 +14,10 @@
     <h1 class="wordmark">Pi-lomar</h1>
     <nav class="views" aria-label="Views">
       <button type="button" class="view-btn" data-view="sky" aria-pressed="true">Sky</button>
+      <button type="button" class="view-btn" data-view="observe" aria-pressed="false">Observe</button>
       <button type="button" class="view-btn" data-view="focus" aria-pressed="false">Focus</button>
       <button type="button" class="view-btn" data-view="pictures" aria-pressed="false">Pictures</button>
+      <button type="button" class="view-btn" data-view="tools" aria-pressed="false">Tools</button>
     </nav>
     <button type="button" id="night" class="night-btn" aria-pressed="false" title="Red night-vision mode">
       <span class="night-dot" aria-hidden="true"></span>Night
@@ -112,6 +114,70 @@
     </section>
   </main>
 
+  <main id="view-observe" class="observe-view" hidden>
+    <section class="card" aria-labelledby="obs-h">
+      <h2 id="obs-h">Observation</h2>
+      <p id="obs-target" class="obs-target">No target</p>
+      <p id="obs-progress" class="obs-progress">Not running</p>
+      <div class="obs-buttons">
+        <button type="button" id="obs-start" class="primary">Begin observation</button>
+        <button type="button" id="obs-stop">Stop observation</button>
+      </div>
+      <div id="obs-keys-2" class="obs-keys" hidden>
+        <button type="button" data-key="p">Preview picture</button>
+        <button type="button" data-key="t">Tracking on/off</button>
+        <button type="button" data-key="+">Longer exposure</button>
+        <button type="button" data-key="-">Shorter exposure</button>
+      </div>
+      <figure id="obs-latest" class="obs-latest" hidden>
+        <a id="obs-latest-link" target="_blank" rel="noopener"><img id="obs-latest-img" alt="Newest picture"></a>
+        <figcaption id="obs-latest-cap" class="hint"></figcaption>
+      </figure>
+    </section>
+
+    <section class="card" aria-labelledby="ses-h">
+      <h2 id="ses-h">Settings</h2>
+      <form id="session-form" class="session-form" autocomplete="off">
+        <label>Exposure<span class="field"><input id="s-exposure" type="number" min="0.001" step="any" inputmode="decimal"><span class="unit">s</span></span></label>
+        <label>Light frames<span class="field"><input id="s-batch" type="number" min="1" step="1" inputmode="numeric"></span></label>
+        <label>Calibration frames<span class="field"><input id="s-control" type="number" min="1" step="1" inputmode="numeric"></span></label>
+        <button type="submit">Apply</button>
+      </form>
+      <p class="hint">Calibration frames: how many darks, flats or bias frames each set below takes. Changing the exposure starts a new session folder, so Pi-lomar may ask whether the current session is complete.</p>
+    </section>
+
+    <section class="card" aria-labelledby="cal-h">
+      <h2 id="cal-h">Calibration frames</h2>
+      <div class="cal-grid">
+        <button type="button" data-pilomar="TakeDarkFrameSet">Darks<span>lens cap on</span></button>
+        <button type="button" data-pilomar="TakeFlatFrameSet">Flats<span>evenly lit white cover</span></button>
+        <button type="button" data-pilomar="TakeBiasFrameSet">Bias<span>lens cap on, shortest exposure</span></button>
+        <button type="button" data-pilomar="TakeDarkFlatFrameSet">Dark flats<span>lens cap on, flats' exposure</span></button>
+      </div>
+      <p class="hint">Pi-lomar asks you to confirm before it starts each set; answer on this page.</p>
+    </section>
+  </main>
+
+  <main id="view-tools" class="tools-view" hidden>
+    <section class="card" aria-labelledby="menu-h">
+      <h2 id="menu-h">Pi-lomar's menu</h2>
+      <p class="hint">Every option of Pi-lomar's main menu, the same as at the terminal. When it asks something, the question appears below.</p>
+      <div id="menu-list" class="menu-list"></div>
+    </section>
+    <section class="card console" aria-labelledby="con-h">
+      <h2 id="con-h">Output</h2>
+      <pre id="con-log" class="con-log" aria-live="polite"></pre>
+      <form id="con-form" class="con-form" hidden>
+        <label for="con-input" id="con-q" class="con-q"></label>
+        <div class="con-row">
+          <input id="con-input" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200">
+          <button type="submit" class="primary">Send</button>
+          <button type="button" id="con-enter">Enter</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
   <main id="view-focus" class="focus-view" hidden>
     <section class="focus-panel" aria-label="Live focus meter">
       <p class="focus-label">Star width</p>
@@ -153,6 +219,21 @@
       <button type="button" id="confirm-no">Keep this session</button>
       <button type="button" id="confirm-yes" class="primary">Session is complete</button>
     </div>
+  </dialog>
+
+  <dialog id="ask" class="confirm ask">
+    <p class="ask-from">Pi-lomar asks</p>
+    <p id="ask-text" class="ask-text"></p>
+    <div id="ask-yn" class="confirm-row">
+      <button type="button" data-ans="n">No</button>
+      <button type="button" data-ans="y" class="primary">Yes</button>
+    </div>
+    <form id="ask-form" class="ask-form">
+      <input id="ask-input" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200">
+      <button type="submit" class="primary">Send</button>
+    </form>
+    <button type="button" id="ask-enter" class="ask-enter">Press Enter (keep the default)</button>
+    <button type="button" id="ask-tools" class="ask-enter">See Pi-lomar's output in Tools</button>
   </dialog>
 
   <dialog id="pin" class="confirm">

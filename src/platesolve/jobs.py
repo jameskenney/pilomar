@@ -100,12 +100,14 @@ class Job:
         self.finished: datetime | None = None
         self.log: collections.deque[str] = collections.deque(maxlen=400)
         self.cancel_requested = threading.Event()
+        self.prompt: str | None = None   # A question from Pi-lomar waiting for an answer on the page.
+        self.console = None              # remote_io.Console while a Pi-lomar function runs in this job.
 
     def to_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "state": self.state, "message": self.message,
                 "result": self.result, "started": self.started.isoformat(timespec="seconds"),
                 "finished": self.finished.isoformat(timespec="seconds") if self.finished else None,
-                "log": list(self.log)[-200:]}
+                "log": list(self.log)[-200:], "prompt": self.prompt}
 
 
 class _ThreadRouter:
@@ -236,7 +238,9 @@ class JobRunner:
         line = _ANSI.sub("", line).replace("\r", "")
         stamp = datetime.now().strftime("%H:%M:%S")
         job.log.append(f"{stamp} {line}")
-        if self.logger:
+        # Pi-lomar's own options (web app) log what matters themselves; copying their screen output too
+        # (an observation redraws its dashboard every second) would flood Pi-lomar's log file.
+        if self.logger and not getattr(job, "quiet_log", False):
             try:
                 self.logger(f"platesolve[{job.name}]: {line}")
             except Exception:
