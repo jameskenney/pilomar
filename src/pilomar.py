@@ -8739,9 +8739,17 @@ class imagetracker(attributemaster):
                 self.Log("ImageTracker.SearchMasterImage:(",i,") TargetStarMatchList",TSL,terminal=False)
                 self.Log("ImageTracker.SearchMasterImage:(",i,") Identified",len(LSL),"suitable stars in latest image.",terminal=False)
                 self.Log("ImageTracker.SearchMasterImage:(",i,") LatestStarMatchList",LSL,".",terminal=False)
-                dx = int(-1 * transform.translation[0]) # X-Difference scaled back up to compensate for any image scaling.
+                # Drift is how far the CENTRE of the latest picture lands from the centre of the target zone.
+                # transform.translation alone is the shift of pixel (0,0), the top-left corner. A small rotation or
+                # scale difference between photo and map (camera not quite level, lens FoV setting a little off)
+                # moves the corner but not the centre, and showed up as false drift of around 100 pixels.
+                # With no rotation or scale difference this gives exactly the old -translation values.
+                centre_x = self.LatestImage.GetWidth() / 2
+                centre_y = self.LatestImage.GetHeight() / 2
+                map_x, map_y = transform(np.array([[centre_x, centre_y]]))[0] # Where the picture's centre falls on the zone.
+                dx = int(-1 * (map_x - centre_x)) # X-Difference.
                 true_dx = dx - drift_offset_x # The real drift needs to include the x offset of the target zone too.
-                dy = int(-1 * transform.translation[1]) # Y-Difference scaled back up to compensate for any image scaling.
+                dy = int(-1 * (map_y - centre_y)) # Y-Difference.
                 true_dy = dy - drift_offset_y # The real drift needs to include the y offset of the target zone too.
                 good_calculations += 1 # How many successful drift calculations do we achieve?
                 total_true_dx += true_dx # Sum of all successful true_dx values.

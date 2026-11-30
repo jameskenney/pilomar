@@ -55,7 +55,8 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             print(f"Saved in {s.cfg['data_dir']}/solutions")
 
     def centre():
-        # Option 1. Uses the current Pi-lomar target; Tune moves only, so Pi-lomar's position stays put.
+        # Option 1. Fresh GOTO to the current Pi-lomar target (unless an observation is running), then centres.
+        # Tune moves only, so Pi-lomar's position stays put.
         print("Centre on the current target: picture -> plate solve -> Tune, repeated.")
         if not s.adapter.camera_enabled():
             print("Note: Pi-lomar's camera is disabled, so it will use a simulated star field "

@@ -122,6 +122,52 @@ class ServiceTest(Base):
         self.assertAlmostEqual(self.adapter.position()[1], alt, delta=0.2)
         self.assertIsNotNone(self.service.last_solution)
 
+    def test_centre_on_its_own_does_a_fresh_goto_first(self):
+        # Pi-lomar doesn't track at its menu, so its position goes stale; centring must not trust it.
+        self.service.goto(name=POLARIS, centre=False)
+        calls = []
+        real = self.adapter.goto_current
+        self.adapter.goto_current = lambda: calls.append(1) or real()
+        res = self.service.centre()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(res["success"], res)
+        # During an observation Pi-lomar is tracking, so no GOTO.
+        Path(self.g["ObservationRunningFile"]).write_text("running")
+        try:
+            self.service.centre()
+        except RuntimeError:
+            pass
+        self.assertEqual(len(calls), 1)
+
+    def test_slack_is_taken_up_in_the_tracking_direction(self):
+        from platesolve.engine.catalog import Target
+        from platesolve.engine.model import PointingState
+        from platesolve.engine import astro
+        d = Path(self.service.cfg["data_dir"])
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.2}))
+        site = self.adapter.site()
+        tgt = Target("m45", "M45", 56.75, 24.12)
+        now = astro.utcnow()
+        from datetime import timedelta
+        a1, z1 = astro.j2000_to_altaz(tgt.ra_deg, tgt.dec_deg, site, now)
+        a2, z2 = astro.j2000_to_altaz(tgt.ra_deg, tgt.dec_deg, site, now + timedelta(seconds=120))
+        t_az = 1 if ((z2 - z1 + 180) % 360) - 180 > 0 else -1
+        t_alt = 1 if a2 > a1 else -1
+        state = PointingState(d / "pointing_state.json")
+        state.set_dirs(-t_az, -t_alt)          # Last moves went against the sky's motion.
+        mount = self.service._mount()
+        self.service._preload_slack(tgt, mount, state, site)
+        az_m, alt_m = self.g["MotorControls"][0], self.g["MotorControls"][1]
+        self.assertEqual(az_m.tunes[-1], t_az * 533)
+        self.assertEqual(alt_m.tunes[-1], t_alt * 213)
+        self.assertEqual((state.dir_az, state.dir_alt), (t_az, t_alt))
+        self.assertEqual(state.tune_az, 0.0)  # Not a camera move: nothing in the Tune ledger.
+        # Already pressed the right way: nothing to do.
+        n = len(az_m.tunes)
+        self.service._preload_slack(tgt, mount, state, site)
+        self.assertEqual(len(az_m.tunes), n)
+
     def test_capture_and_solve_reports_the_error(self):
         self.service.goto(name=POLARIS, centre=False)
         out = self.service.capture_and_solve(annotate=False)

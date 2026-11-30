@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import settings
@@ -20,8 +20,9 @@ from .engine import astro
 from .engine.catalog import Catalog, Target
 from .engine.centering import (Logbook, UnsafeTarget, apply_model_correction, center_target,
                                check_goto_safe, expected_fov_width, note_goto, pointing_error,
-                               solve_with_fallback, tune)
+                               backlash_settings, solve_with_fallback, tune)
 from .engine.model import PointingModel, PointingState
+from .engine.mount import Correction
 from .engine.solvers import SolveError, SolveHint, make_solver
 from .jobs import Cancelled, Gate, JobRunner, cancellable_sleep, check_cancel
 from .pilomar_adapter import SOLAR_NAMES, PilomarCameraSource, PilomarMount
@@ -251,11 +252,23 @@ class PlateSolveService:
         except Exception as e:
             print(f"Auto-centre stopped: {e}")
 
-    def centre(self, job=None, target: Target | None = None, skip_model: bool = False) -> dict:
+    def centre(self, job=None, target: Target | None = None, skip_model: bool = False,
+               fresh_goto: bool | None = None) -> dict:
         """Picture, solve, Tune, repeated until the target is within centering.tolerance_deg (0.1 by default).
 
         The loop itself is the engine's center_target(); this only supplies Pi-lomar's camera and motors.
+
+        fresh_goto: Pi-lomar stops tracking while it sits at its menu, so its position goes stale (the
+        sky turns 0.25 degrees a minute). Centring against a stale position lines the camera up on the
+        empty patch of sky where the target was. So when called on its own (no target given) and no
+        observation is running, GOTO the target first; goto() then calls back here with the target.
         """
+        if fresh_goto is None:
+            fresh_goto = target is None and not self.adapter.observation_running()
+        if fresh_goto:
+            print("Fresh GOTO first, so the centring uses where the target is now...")
+            result = self.goto(job, centre=True)
+            return result.get("centre") or {}
         target = target or self.current_engine_target()
         site, source, solver, mount, log = self._parts(job)
         model, state = self._model()
@@ -270,10 +283,43 @@ class PlateSolveService:
             self._remember(last.image, last.solution, target, last.error)
         if not res.success:
             raise RuntimeError(res.reason)
+        if not self.adapter.observation_running():
+            self._preload_slack(target, mount, state, site)
         if job:
             job.message = res.reason
         return {"success": res.success, "reason": res.reason, "final_error_deg": res.final_error,
                 "pictures": len(res.iterations)}
+
+    def _preload_slack(self, target: Target, mount, state: PointingState, site) -> None:
+        """Leave each gear pressed the way Pi-lomar will track, so tracking doesn't start by losing the slack.
+
+        Centring often ends with a small move against the sky's motion. When the observation starts,
+        Pi-lomar turns the motors the other way, and the first part of that turn only takes up the gear
+        slack: the camera lags by the slack (about 0.5 degree in azimuth on this build). Turning each
+        reversed motor by the slack now, in the tracking direction, takes it up without moving the
+        camera, and Tune moves don't change Pi-lomar's position. Nothing is added to the Tune ledger.
+        """
+        b_az, b_alt = backlash_settings(self.cfg)
+        if b_az <= 0 and b_alt <= 0:
+            return
+        now = astro.utcnow()
+        alt1, az1 = astro.j2000_to_altaz(target.ra_deg, target.dec_deg, site, now)
+        alt2, az2 = astro.j2000_to_altaz(target.ra_deg, target.dec_deg, site,
+                                         now + timedelta(seconds=120))
+        sign = lambda x, small: (x > small) - (x < -small)
+        track_az = sign(((az2 - az1 + 180) % 360) - 180, 0.005)
+        track_alt = sign(alt2 - alt1, 0.005)
+        m = self.cfg["mount"]
+        steps_az = steps_alt = 0
+        if b_az > 0 and track_az and state.dir_az and track_az != state.dir_az:
+            steps_az = track_az * int(round(b_az * float(m.get("steps_per_degree_az", 1066.67))))
+        if b_alt > 0 and track_alt and state.dir_alt and track_alt != state.dir_alt:
+            steps_alt = track_alt * int(round(b_alt * float(m.get("steps_per_degree_alt", 1066.67))))
+        if not steps_az and not steps_alt:
+            return
+        print("  Taking up gear slack in the tracking direction (the camera shouldn't move)...")
+        if mount.apply(Correction(0.0, 0.0, steps_az, steps_alt)):
+            state.set_dirs(track_az if steps_az else None, track_alt if steps_alt else None)
 
     def capture_and_solve(self, job=None, annotate: bool = True) -> dict:
         site, source, solver, mount, log = self._parts(job)
@@ -392,7 +438,6 @@ class PlateSolveService:
         """Measure gear slack: Tune +2, -2, +2 degrees on each axis with a solve after each. The difference
         between how far the motor was told to turn and how far the picture moved, on reversing, is the slack."""
         from .engine.backlash import BacklashError, measure_backlash, save_backlash
-        from .engine.centering import backlash_settings
         site, source, solver, mount, log = self._parts(job)
         _, state = self._model()
         sleeper = cancellable_sleep(job)
