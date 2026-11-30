@@ -225,9 +225,13 @@ function focusFill(w) {  // Same scale as the terminal's bar: full at 1.5 px, em
 
 function renderFocus(f) {
   const running = !!(f && f.running);
-  $("f-start").disabled = running || (busyNow && !running);
+  $("f-start").disabled = running || busyNow;
   $("f-stop").disabled = !running;
-  if (!f) return;
+  const busy = status && status.busy;
+  const why = !running && busy === "terminal"
+    ? "Pi-lomar's terminal is in use. Go back to its main menu, then press Start."
+    : !running && busy ? "Waiting for: " + busy.replace(/^web: /, "") + "." : "";
+  if (!f) { $("f-info").textContent = why; return; }
   $("f-width").textContent = f.width_px === null ? "–" : fmt(f.width_px, 2);
   const words = { better: "▼ Getting sharper. Keep going.", worse: "▲ Getting softer. Turn back.",
                   steady: "Holding steady." };
@@ -240,7 +244,7 @@ function renderFocus(f) {
   if (f.best_px !== null) mark.style.left = (focusFill(f.best_px) * 100).toFixed(1) + "%";
   $("f-best").textContent = f.best_px === null ? "–" : fmt(f.best_px, 2);
   $("f-best-n").textContent = f.best_px === null ? "" : `(reading ${f.best_n} of ${f.n})`;
-  $("f-info").textContent = `${f.stars} stars measured · ${f.source}` + (f.n ? ` · ${f.n} readings` : "");
+  $("f-info").textContent = why || (`${f.stars} stars measured · ${f.source}` + (f.n ? ` · ${f.n} readings` : ""));
   const pts = f.history.map((v, i) => [i, v]).filter((p) => p[1] !== null);
   const svg = $("f-spark");
   if (pts.length > 1) {

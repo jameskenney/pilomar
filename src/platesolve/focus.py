@@ -18,6 +18,7 @@ Where the pictures come from
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -230,7 +231,14 @@ class StreamCamera:
     name = "camera stream"
 
     def __init__(self, exposure_s: float, gain: float):
+        # libcamera prints INFO lines to the terminal when a camera opens; inside Pi-lomar they land in the
+        # middle of its menu. Errors only (3). Must be set before libcamera loads, i.e. before the import.
+        os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:3")
         from picamera2 import Picamera2  # Only on the Pi; the import error sends us to the fallback.
+        try:
+            Picamera2.set_logging(Picamera2.ERROR)
+        except Exception:
+            pass
         self.cam = Picamera2()
         try:
             cfg = self.cam.create_still_configuration(
