@@ -293,12 +293,32 @@ class PlateSolveService:
             self._remember(last.image, last.solution, target, last.error)
         if not res.success:
             raise RuntimeError(res.reason)
+        self._reanchor_ledger(model, state)
         if not self.adapter.observation_running():
             self._preload_slack(target, mount, state, site)
         if job:
             job.message = res.reason
         return {"success": res.success, "reason": res.reason, "final_error_deg": res.final_error,
                 "pictures": len(res.iterations)}
+
+    def _reanchor_ledger(self, model: PointingModel | None, state: PointingState) -> None:
+        """After a successful centring the camera is on target, so set the Tune record to what the model says.
+
+        The model correction after a GOTO is 'where the model wants the motors' minus 'the Tunes applied so
+        far'. A gear-slack reversal that loses more than the slack setting allows makes that record claim the
+        camera moved further than it did, and the next prediction is off by the difference (on the sky test
+        the prediction for M45 grew from +0.8 to +1.5 degrees). Re-anchoring here stops the error building up.
+        """
+        if model is None or not model.params:
+            return
+        az, alt = self.adapter.position()
+        need_az, need_alt = model.mount_for_actual(az, alt)
+        new_az, new_alt = ((need_az - az + 180) % 360) - 180, need_alt - alt
+        if abs(new_az - state.tune_az) > 0.05 or abs(new_alt - state.tune_alt) > 0.05:
+            print(f"  Tune record re-anchored: azimuth {state.tune_az:+.3f} -> {new_az:+.3f}°, "
+                  f"altitude {state.tune_alt:+.3f} -> {new_alt:+.3f}°")
+        state.tune_az, state.tune_alt = new_az, new_alt
+        state.save()
 
     def _preload_slack(self, target: Target, mount, state: PointingState, site) -> None:
         """Leave each gear pressed the way Pi-lomar will track, so tracking doesn't start by losing the slack.

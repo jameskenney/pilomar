@@ -139,6 +139,21 @@ class ServiceTest(Base):
             pass
         self.assertEqual(len(calls), 1)
 
+    def test_tune_record_is_reanchored_after_centring(self):
+        from platesolve.engine.model import PointingModel, PointingState
+        d = Path(self.service.cfg["data_dir"])
+        d.mkdir(parents=True, exist_ok=True)
+        model = PointingModel(params={"IA": 0.4, "IE": 0.3})
+        state = PointingState(d / "pointing_state.json")
+        state.tune_az, state.tune_alt = -0.9, 0.7     # Drifted after slack losses.
+        self.service._reanchor_ledger(model, state)
+        az, alt = self.adapter.position()
+        need_az, need_alt = model.mount_for_actual(az, alt)
+        now_az, now_alt = state.mount_position(az, alt)
+        self.assertAlmostEqual(((need_az - now_az + 180) % 360) - 180, 0.0, places=6)
+        self.assertAlmostEqual(need_alt - now_alt, 0.0, places=6)
+        self.assertEqual(json.loads((d / "pointing_state.json").read_text())["tune_az"], state.tune_az)
+
     def test_long_goto_is_followed_by_a_short_one(self):
         calls = []
         real = self.adapter.goto_current
