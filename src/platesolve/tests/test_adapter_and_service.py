@@ -184,8 +184,10 @@ class ServiceTest(Base):
         (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.0}))
         target = self.service.current_engine_target()
         site, source, solver, mount, log = self.service._parts()
+        # Which way Polaris moves depends on the time of day (near its elongations azimuth barely changes),
+        # so fix the tracking direction for this test.
+        self.service._tracking_dirs = lambda target, site: (1, 0)
         t_az, t_alt = self.service._tracking_dirs(target, site)
-        self.assertNotEqual(t_az, 0)
         state = PointingState(d / "pointing_state.json")
         state.set_dirs(-t_az, None)                 # Last azimuth move went against the sky's motion.
         az_m = self.g["MotorControls"][0]
