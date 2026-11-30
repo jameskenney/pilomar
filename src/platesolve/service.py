@@ -48,6 +48,7 @@ class PlateSolveService:
         self.cfg = settings.load(adapter.project_root, adapter.data_root)
         self.gate = Gate()  # Who may move the motors right now: the terminal or one web job (jobs.py).
         self.jobs = JobRunner(self.gate, logger=lambda text: adapter.log(text))  # Web jobs; their output also goes to Pi-lomar's log.
+        self.focus_meter = None  # The live focus meter's readings, for the web page.
         self.last_solution: dict | None = None  # Shown on the web page and in Plate solving status.
         self.web = None
         self.gps = None
@@ -749,6 +750,51 @@ class PlateSolveService:
                 best, best_t = p, t
         return best
 
+    # ------------------------------------------------------------------ live focus meter
+
+    def focus_live(self, job=None, on_update=None, stop=None) -> dict:
+        """Stream pictures and measure star width until stopped (Stop on the page, Enter at the terminal).
+
+        Point at a part of the sky with plenty of stars first. Turn the focus ring slowly and watch the width
+        fall; when it starts rising again you've passed the best point: come back to the 'best' value.
+        """
+        if self.adapter.observation_running():
+            raise RuntimeError("an observation is using the camera; stop it first")
+        c = self.cfg["pilomar"].get("focus", {})
+        exposure = c.get("exposure_s")
+        if not exposure:
+            exposure = 0.5 if float(self.cfg["optics"].get("focal_length_mm", 16)) > 30 else 1.0
+        gain = float(c.get("gain", 16.0))
+        limit = time.monotonic() + 60 * float(c.get("max_minutes", 30))
+        from . import focus as fm
+        cam, why = fm.open_camera(self.adapter, float(exposure), gain, bool(c.get("stream", True)))
+        meter = fm.FocusMeter(cam.name)
+        self.focus_meter = meter
+        print(f"Focus meter: {cam.name}, {exposure:g} s at gain {gain:g}.")
+        if why:
+            print(why)
+        try:
+            while time.monotonic() < limit:
+                if stop is not None and stop.is_set():
+                    break
+                check_cancel(job)
+                image = cam.grab()
+                reading = fm.measure(image)
+                meter.add(reading)
+                if reading.stars:
+                    meter.crop = fm.star_crop(image, min(reading.stars,
+                                                         key=lambda st: abs(st.width_px - reading.width_px)))
+                if job:
+                    job.message = meter.line().strip()
+                if on_update:
+                    on_update(meter)
+        finally:
+            cam.close()
+        st = meter.state()
+        if st["best_px"] is not None:
+            print(f"Best star width {st['best_px']:.2f} px (reading #{st['best_n']} of {st['n']}).")
+        return st
+
     def status(self) -> dict:
         """Everything the web page shows, read fresh each time (the page asks every 1-3 seconds)."""
         a = self.adapter
@@ -780,6 +826,11 @@ class PlateSolveService:
         out.update(a.status_extra())
         if self.gps is not None:
             out["gps"] = self.gps.fix()
+        meter = getattr(self, "focus_meter", None)
+        if meter is not None:
+            out["focus"] = meter.state()
+            j = self.jobs.current
+            out["focus"]["running"] = bool(j and j.state == "running" and j.name == "Focus meter")
         return out
 
 

@@ -212,6 +212,50 @@ function render(st) {
       : "GPS: waiting for a fix" + (g.error ? ` (${g.error})` : "");
   }
   drawDial(st);
+  renderFocus(st.focus);
+}
+
+// ---------------------------------------------------------------- live focus meter
+
+function focusFill(w) {  // Same scale as the terminal's bar: full at 1.5 px, empty at 15 px.
+  if (w === null || w === undefined) return 0;
+  const lo = Math.log(1.5), hi = Math.log(15);
+  return Math.max(0, Math.min(1, (hi - Math.log(Math.max(w, 0.01))) / (hi - lo)));
+}
+
+function renderFocus(f) {
+  const running = !!(f && f.running);
+  $("f-start").disabled = running || (busyNow && !running);
+  $("f-stop").disabled = !running;
+  if (!f) return;
+  $("f-width").textContent = f.width_px === null ? "–" : fmt(f.width_px, 2);
+  const words = { better: "▼ Getting sharper. Keep going.", worse: "▲ Getting softer. Turn back.",
+                  steady: "Holding steady." };
+  $("f-trend").textContent = f.width_px === null ? (f.note || "Waiting for stars…")
+    : (running ? words[f.trend] : "Stopped.");
+  $("f-trend").className = "focus-trend " + (f.width_px === null ? "" : f.trend);
+  $("f-fill").style.width = (focusFill(f.width_px) * 100).toFixed(1) + "%";
+  const mark = $("f-best-mark");
+  mark.hidden = f.best_px === null;
+  if (f.best_px !== null) mark.style.left = (focusFill(f.best_px) * 100).toFixed(1) + "%";
+  $("f-best").textContent = f.best_px === null ? "–" : fmt(f.best_px, 2);
+  $("f-best-n").textContent = f.best_px === null ? "" : `(reading ${f.best_n} of ${f.n})`;
+  $("f-info").textContent = `${f.stars} stars measured · ${f.source}` + (f.n ? ` · ${f.n} readings` : "");
+  const pts = f.history.map((v, i) => [i, v]).filter((p) => p[1] !== null);
+  const svg = $("f-spark");
+  if (pts.length > 1) {
+    const vals = pts.map((p) => p[1]);
+    const lo = Math.min(...vals), hi = Math.max(...vals), span = Math.max(hi - lo, 0.2);
+    const n = Math.max(f.history.length - 1, 1);
+    const coords = pts.map(([i, v]) => `${(i / n * 300).toFixed(1)},${(6 + (v - lo) / span * 58).toFixed(1)}`);
+    svg.innerHTML = `<polyline points="${coords.join(" ")}" />`;
+  } else svg.innerHTML = "";
+  const img = $("f-star");
+  if (f.stars > 0) {
+    const src = "/focus-star.jpg?n=" + f.n;
+    if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+    img.hidden = false;
+  }
 }
 
 let timer = null;
@@ -225,7 +269,8 @@ async function refresh() {
     toast("Can't reach Pi-lomar. Is it still running?", true);
   }
   const running = status && status.job && status.job.state === "running";
-  timer = setTimeout(refresh, running ? 1000 : 3000);
+  const focusing = status && status.focus && status.focus.running;
+  timer = setTimeout(refresh, focusing ? 600 : running ? 1000 : 3000);
 }
 
 // ---------------------------------------------------------------- pictures (after jabb1123's gallery)
@@ -292,6 +337,7 @@ function showView(name) {
   document.querySelectorAll(".view-btn").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === name)));
   $("view-sky").hidden = name !== "sky";
   $("view-pictures").hidden = name !== "pictures";
+  $("view-focus").hidden = name !== "focus";
   if (name === "pictures") loadSessions();
 }
 
@@ -327,6 +373,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-key]").forEach((b) => { b.onclick = () => post("key", { key: b.dataset.key }); });
   $("auto-centre").onchange = (e) => post("auto-centre", { on: e.target.checked });
   $("stop").onclick = () => post("stop");
+  $("f-start").onclick = () => post("focus");
+  $("f-stop").onclick = () => post("stop");
 
   $("lb-prev").onclick = () => openLightbox(lbIndex - 1);
   $("lb-next").onclick = () => openLightbox(lbIndex + 1);

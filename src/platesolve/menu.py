@@ -11,6 +11,7 @@ only watches. Options ask their questions with input(), like Pi-lomar does.
 
 from __future__ import annotations
 
+import threading
 import traceback
 
 from .service import NeedsConfirmation
@@ -172,8 +173,36 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             print(f"Last solve        : {ls['time']}  RA {sol.get('ra_deg', 0):.3f}° "
                   f"Dec {sol.get('dec_deg', 0):+.3f}°  ({ls['image']})")
 
+    def focus_meter():
+        # Option 7. Live star width while you turn the focus ring; Enter stops it. Runs in a thread so this
+        # (main) thread can wait for Enter; the terminal keeps its turn the whole time.
+        print("Live focus meter: point at a patch of sky with plenty of stars, then turn the focus ring")
+        print("slowly. Smaller is sharper. When the width starts rising again, come back to the best value.")
+        print("Press Enter to stop.")
+        stop = threading.Event()
+        result = {}
+
+        def run():
+            try:
+                result["state"] = s.focus_live(stop=stop, on_update=lambda m: print(m.line()))
+            except Exception as e:  # Shown after Enter, so it isn't lost among the readings.
+                result["error"] = e
+                stop.set()
+                print(f"Focus meter stopped: {e}. Press Enter.")
+
+        t = threading.Thread(target=run, name="platesolve-focus", daemon=True)
+        t.start()
+        try:
+            input()
+        except EOFError:
+            pass
+        stop.set()
+        t.join(timeout=15)
+        if "error" in result:
+            raise RuntimeError(str(result["error"]))
+
     def settings_status():
-        # Option 7. Status, then the switches that are rarely changed (kept out of the main list).
+        # Option 8. Status, then the switches that are rarely changed (kept out of the main list).
         status()
         print()
         print("a  Auto-centre after GOTO on/off    g  GPS location (optional)    Enter  back")
@@ -190,6 +219,7 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         "Align":      {"label": "Startup alignment",               "call": _friendly(align), "break": True},
         "Backlash":   {"label": "Measure gear slack (backlash)",   "call": _friendly(backlash)},
         "Web":        {"label": "Web page start/stop",             "call": _friendly(web)},
+        "Focus":      {"label": "Live focus meter",                "call": _friendly(focus_meter)},
         "Settings":   {"label": "Settings and status",             "call": _friendly(settings_status)},
     }
     return proceduremenu(options, "Plate solve tools", titlefg=titlefg, titlebg=titlebg)

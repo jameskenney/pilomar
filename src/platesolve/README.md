@@ -26,7 +26,8 @@ The last option on Pi-lomar's main menu. Existing option numbers don't change.
 | 4 Startup alignment | Visits about 6 targets clear of your horizon mask and fits the mount's fixed errors (home offsets, base tilt, axes not square). Later GOTOs are corrected automatically. 10–25 minutes. |
 | 5 Measure gear slack (backlash) | Tune +2°, −2°, +2° on each axis with a solve after each. Point 30–60° up first. Centring keeps refining it afterwards. |
 | 6 Web page start/stop | Starts the web page and shows its address. |
-| 7 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off and the optional GPS. |
+| 7 Live focus meter | Streams short pictures and shows the star width in pixels (smaller is sharper), better/worse, and the best so far, while you turn the focus ring. Enter stops it. Also on the web page's Focus tab, to watch from a phone at the telescope. Not during an observation (it needs the camera). |
+| 8 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off and the optional GPS. |
 
 Pictures use Pi-lomar's camera with a 2 s exposure at gain 8 (change in the settings file). With Pi-lomar's camera disabled, Pi-lomar draws a simulated star field instead, so everything can be tried indoors.
 

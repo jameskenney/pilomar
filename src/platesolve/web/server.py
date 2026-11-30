@@ -91,6 +91,7 @@ class WebServer:
             "align": ("Startup alignment", lambda b: ("job", s.align, {
                 "min_alt": float(b.get("min_alt", 30)), "session_complete": bool(b.get("session_complete"))}), True),
             "backlash": ("Measure gear slack", lambda b: ("job", s.backlash, {}), True),
+            "focus": ("Focus meter", lambda b: ("job", s.focus_live, {}), False),  # Doesn't move anything.
             "nudge": ("Nudge", lambda b: ("job", s.nudge, {"d_az_deg": float(b.get("d_az", 0)),
                                                         "d_alt_deg": float(b.get("d_alt", 0))}), True),
             "home": ("Home motors", lambda b: ("job", s.home, {}), True),
@@ -207,6 +208,11 @@ class _Handler(BaseHTTPRequestHandler):
                 if path == "/thumb":
                     p = self._thumbnail(p)
                 return self._file(p, IMAGE_TYPES.get(p.suffix.lower()), cache="max-age=3600")
+            if path == "/focus-star.jpg":
+                meter = s.focus_meter
+                if meter is None or not meter.crop:
+                    return self._error(404, "no star measured yet")
+                return self._send(200, meter.crop, "image/jpeg", "no-store")
             if path == "/solution-picture":
                 ls = s.last_solution or {}
                 p = Path(ls.get("annotated") or ls.get("image") or "")

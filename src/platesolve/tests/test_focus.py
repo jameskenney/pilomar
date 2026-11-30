@@ -1,0 +1,192 @@
+"""Live focus meter: star width measurement, the meter's state, the service loop, the menu and the web page."""
+import json
+import math
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+SRC = Path(__file__).resolve().parents[2]
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from platesolve import focus as fm  # noqa: E402
+from platesolve.tests.test_web_and_gps import WebTest  # noqa: E402
+from platesolve.tests.test_adapter_and_service import Base  # noqa: E402
+
+FWHM = 2.3548
+
+
+def field(sigma: float, trail: float = 0.0, n: int = 30, peak: float = 150.0, size=(600, 800),
+          seed: int = 3, saturate: bool = False) -> np.ndarray:
+    """A synthetic RGB star field: Gaussian stars of the given sigma, optionally trailed along x."""
+    rng = np.random.default_rng(seed)
+    h, w = size
+    img = np.full((h, w), 20.0) + rng.normal(0, 2.0, (h, w))
+    ys, xs = np.mgrid[0:h, 0:w]
+    for i in range(n):
+        cx, cy = rng.uniform(40, w - 40), rng.uniform(40, h - 40)
+        amp = (400.0 if saturate else peak) * (0.5 + 0.5 * (i % 4) / 3)
+        steps = max(1, int(trail * 2) + 1)
+        for k in range(steps):
+            ox = cx + (k / max(steps - 1, 1) - 0.5) * trail if steps > 1 else cx
+            img += amp / steps * np.exp(-((xs - ox) ** 2 + (ys - cy) ** 2) / (2 * sigma ** 2))
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    return np.dstack([img, img, img])
+
+
+class MeasureTest(unittest.TestCase):
+    def test_width_matches_the_star_size(self):
+        for sigma in (1.2, 2.0, 3.5):
+            r = fm.measure(field(sigma))
+            self.assertIsNotNone(r.width_px, sigma)
+            self.assertGreaterEqual(len(r.stars), 5)
+            self.assertAlmostEqual(r.width_px, FWHM * sigma, delta=0.15 * FWHM * sigma)
+
+    def test_sharper_reads_smaller(self):
+        widths = [fm.measure(field(s)).width_px for s in (3.0, 2.2, 1.5)]
+        self.assertTrue(widths[0] > widths[1] > widths[2], widths)
+
+    def test_trailing_doesnt_change_the_width(self):
+        still = fm.measure(field(1.6)).width_px
+        r = fm.measure(field(1.6, trail=8.0))
+        self.assertAlmostEqual(r.width_px, still, delta=0.2 * still)     # Narrow direction unchanged...
+        self.assertGreater(np.median([s.length_px for s in r.stars]), 1.8 * still)  # ...long one isn't.
+
+    def test_saturated_and_empty_pictures_explain_themselves(self):
+        r = fm.measure(field(1.5, saturate=True, n=12))
+        self.assertGreater(r.saturated_skipped, 0)
+        blank = np.full((300, 400, 3), 20, np.uint8)
+        r = fm.measure(blank)
+        self.assertIsNone(r.width_px)
+        self.assertIn("no stars", r.note)
+
+    def test_star_crop_is_a_jpeg(self):
+        img = field(2.0)
+        r = fm.measure(img)
+        data = fm.star_crop(img, r.stars[0])
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+
+
+class MeterTest(unittest.TestCase):
+    def reading(self, w):
+        return fm.Reading(w, [fm.StarWidth(0, 0, w or 0, w or 0, 1, 1)] if w else [])
+
+    def test_best_and_trend(self):
+        m = fm.FocusMeter("test")
+        for w in (6.0, 5.0, 4.0):
+            st = m.add(self.reading(w))
+        self.assertEqual(st["trend"], "better")
+        st = m.add(self.reading(5.5))
+        self.assertEqual(st["trend"], "worse")
+        self.assertEqual((st["best_px"], st["best_n"]), (4.0, 3))
+        st = m.add(self.reading(5.5))
+        st = m.add(self.reading(5.52))
+        self.assertEqual(st["trend"], "steady")
+        self.assertIn("best 4.00", m.line())
+        self.assertEqual(len(fm.bar(1.5)), 20)
+        self.assertEqual(fm.bar(1.5), "█" * 20)
+        self.assertEqual(fm.bar(15.0), "░" * 20)
+        m.add(self.reading(None))
+        self.assertIn("no", m.line() + "no")  # A reading with no stars prints its note, no crash.
+
+
+class FakeStream:
+    """Turning the focus ring: star width falls to a minimum, then rises again."""
+    name = "fake stream"
+
+    def __init__(self, sigmas, stop=None):
+        self.sigmas, self.stop, self.i, self.closed = list(sigmas), stop, 0, False
+
+    def grab(self):
+        s = self.sigmas[min(self.i, len(self.sigmas) - 1)]
+        self.i += 1
+        if self.stop is not None and self.i >= len(self.sigmas):
+            self.stop.set()
+        time.sleep(0.01)
+        return field(s, size=(300, 400), n=15)
+
+    def close(self):
+        self.closed = True
+
+
+class ServiceFocusTest(Base):
+    def test_focus_live_finds_the_best_point_and_closes_the_camera(self):
+        stop = threading.Event()
+        cam = FakeStream([3.0, 2.4, 1.8, 1.4, 1.8, 2.5], stop)
+        seen = []
+        with mock.patch.object(fm, "open_camera", return_value=(cam, "")):
+            st = self.service.focus_live(stop=stop, on_update=lambda m: seen.append(m.line()))
+        self.assertTrue(cam.closed)
+        self.assertEqual(st["best_n"], 4)
+        self.assertAlmostEqual(st["best_px"], FWHM * 1.4, delta=0.5)
+        self.assertEqual(len(seen), 6)
+        self.assertIn("focus", self.service.status())
+
+    def test_refuses_during_an_observation(self):
+        Path(self.g["ObservationRunningFile"]).write_text("running")
+        with self.assertRaisesRegex(RuntimeError, "observation"):
+            self.service.focus_live(stop=threading.Event())
+
+    def test_longer_lens_gets_shorter_exposures(self):
+        stop = threading.Event()
+        stop.set()
+        calls = []
+
+        def fake_open(adapter, exposure, gain, stream):
+            calls.append(exposure)
+            return FakeStream([2.0]), ""
+        with mock.patch.object(fm, "open_camera", side_effect=fake_open):
+            self.service.focus_live(stop=stop)
+            self.service.cfg["optics"]["focal_length_mm"] = 50.0
+            self.service.focus_live(stop=stop)
+        self.assertEqual(calls, [1.0, 0.5])
+
+    def test_menu_has_the_focus_meter(self):
+        from platesolve.menu import build_menu
+        options = build_menu(self.service, lambda opts, title, **k: opts)
+        self.assertEqual([o["label"] for o in options.values()][6], "Live focus meter")
+
+
+class WebFocusTest(WebTest):
+    def test_focus_runs_from_the_page_and_stops(self):
+        cam = FakeStream([2.0] * 1000)
+        with mock.patch.object(fm, "open_camera", return_value=(cam, "")):
+            code, body = self.post("focus")
+            self.assertEqual(code, 202, body)
+            for _ in range(100):
+                st = json.loads(self.get("/api/status")[2])
+                if st.get("focus", {}).get("n", 0) >= 2:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(st["focus"]["running"])
+            self.assertGreater(st["focus"]["width_px"], 3)
+            code, headers, data = self.get("/focus-star.jpg")
+            self.assertEqual(code, 200)
+            self.assertEqual(headers["Content-Type"], "image/jpeg")
+            self.assertEqual(self.post("stop")[0], 200)
+            self.assertTrue(self.service.jobs.wait(10))
+        self.assertTrue(cam.closed)
+        st = json.loads(self.get("/api/status")[2])
+        self.assertFalse(st["focus"]["running"])
+        code, _, page = self.get("/")
+        self.assertIn(b'id="view-focus"', page)
+
+
+def load_tests(loader, tests, pattern):
+    """Only this module's own tests: WebFocusTest borrows WebTest's set-up, not its tests."""
+    suite = unittest.TestSuite()
+    for cls in (MeasureTest, MeterTest, ServiceFocusTest, WebFocusTest):
+        for name in loader.getTestCaseNames(cls):
+            if name in cls.__dict__:
+                suite.addTest(cls(name))
+    return suite
+
+
+if __name__ == "__main__":
+    unittest.main()

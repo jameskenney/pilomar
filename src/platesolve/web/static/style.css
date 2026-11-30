@@ -169,3 +169,30 @@ dialog::backdrop { background: rgb(0 0 0 / .7); }
 html.night .stop { color: var(--sky); }
 
 .credits { color: var(--ink-2); font-size: .78rem; text-align: center; padding: 1rem 1.25rem; max-width: 60ch; margin: 0 auto; }
+
+/* ---- live focus meter ---- */
+.focus-view { padding: 1.25rem; max-width: 640px; margin: 0 auto; }
+.focus-panel { display: grid; gap: .9rem; }
+.focus-label { color: var(--ink-2); font-size: .9rem; }
+.focus-number { font-size: clamp(4.5rem, 22vw, 7.5rem); font-weight: 700; line-height: 1; letter-spacing: -.03em; }
+.focus-number .unit { font-size: .25em; font-weight: 500; color: var(--ink-2); letter-spacing: 0; }
+.focus-trend { font-size: 1.25rem; font-weight: 600; min-height: 1.8rem; }
+.focus-trend.better { color: var(--target); }
+.focus-trend.worse { color: var(--sun); }
+.focus-bar { position: relative; height: 1.1rem; border-radius: 999px; background: var(--sky-2); border: 1px solid var(--line); overflow: hidden; }
+.focus-fill { height: 100%; width: 0; background: var(--brass); transition: width .3s ease-out; }
+.focus-best-mark { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px; background: var(--ink); }
+.focus-spark { width: 100%; height: 70px; background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.focus-spark polyline { fill: none; stroke: var(--solve); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.focus-row { display: flex; gap: var(--gap); align-items: center; flex-wrap: wrap; }
+.focus-star { margin: 0; }
+.focus-star img { width: 160px; height: 160px; image-rendering: pixelated; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
+.focus-buttons { display: grid; gap: .6rem; flex: 1; min-width: 9rem; }
+.focus-buttons button { padding: .9rem 1rem; font-size: 1.1rem; }
+@media (prefers-reduced-motion: reduce) { .focus-fill { transition: none; } }
+@media (max-width: 480px) {
+  .bar { gap: .4rem; padding: .6rem .75rem; }
+  .wordmark { font-size: 1.1rem; white-space: nowrap; }
+  .views { margin-left: 0; gap: 0; }
+  .view-btn, .night-btn { padding: .3rem .55rem; }
+}

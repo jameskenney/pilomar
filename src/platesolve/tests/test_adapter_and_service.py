@@ -179,6 +179,9 @@ class ServiceTest(Base):
         d.mkdir(parents=True, exist_ok=True)
         (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.0}))
         self.service.goto(name=POLARIS, centre=True)
+        # The GOTO's own centring may already have run a final approach and learned a new slack value
+        # (depending on which way Polaris is moving at test time), so set the slack again here.
+        (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.0}))
         target = self.service.current_engine_target()
         site, source, solver, mount, log = self.service._parts()
         t_az, t_alt = self.service._tracking_dirs(target, site)

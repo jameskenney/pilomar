@@ -14,6 +14,7 @@
     <h1 class="wordmark">Pi-lomar</h1>
     <nav class="views" aria-label="Views">
       <button type="button" class="view-btn" data-view="sky" aria-pressed="true">Sky</button>
+      <button type="button" class="view-btn" data-view="focus" aria-pressed="false">Focus</button>
       <button type="button" class="view-btn" data-view="pictures" aria-pressed="false">Pictures</button>
     </nav>
     <button type="button" id="night" class="night-btn" aria-pressed="false" title="Red night-vision mode">
@@ -108,6 +109,26 @@
         </a>
         <figcaption id="solved-caption"></figcaption>
       </figure>
+    </section>
+  </main>
+
+  <main id="view-focus" class="focus-view" hidden>
+    <section class="focus-panel" aria-label="Live focus meter">
+      <p class="focus-label">Star width</p>
+      <p class="focus-number" aria-live="polite"><span id="f-width">–</span><span class="unit"> px</span></p>
+      <p id="f-trend" class="focus-trend">Point at a patch of stars, press Start, then turn the focus ring slowly.</p>
+      <div class="focus-bar" aria-hidden="true"><div id="f-fill" class="focus-fill"></div><div id="f-best-mark" class="focus-best-mark" hidden></div></div>
+      <p class="focus-best">Best so far <strong id="f-best">–</strong> px <span id="f-best-n" class="hint"></span></p>
+      <svg id="f-spark" class="focus-spark" viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="Star width over the last readings: higher is sharper"></svg>
+      <div class="focus-row">
+        <figure class="focus-star"><img id="f-star" alt="Close-up of one measured star" hidden><figcaption class="hint">One of the measured stars, enlarged</figcaption></figure>
+        <div class="focus-buttons">
+          <button type="button" id="f-start" class="primary">Start</button>
+          <button type="button" id="f-stop">Stop</button>
+        </div>
+      </div>
+      <p id="f-info" class="hint"></p>
+      <p class="hint">Smaller is sharper. Keep turning while it falls; when it starts rising you've gone past best focus, so turn back to the best value. It measures the 8 brightest stars that aren't overexposed.</p>
     </section>
   </main>
 

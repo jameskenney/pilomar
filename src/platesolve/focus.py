@@ -1,0 +1,292 @@
+"""Live focus meter: star width from a stream of short pictures, as one number to watch while turning the ring.
+
+How it measures
+    Each picture is searched for stars (bright spots well above the sky's noise). The 8 brightest that aren't
+    saturated are measured by their second moments: the spread of their light around its centre. A star
+    elongated by the sky turning (Pi-lomar doesn't track at its menu: up to 0.75 px a second on the 16mm lens,
+    2+ px on a 50mm) is long in one direction only, so the *narrow* direction is used. That width, expressed
+    like a FWHM in pixels, is the score: smaller is sharper. The median over the stars is shown.
+
+Where the pictures come from
+    1. Picamera2, keeping the camera open and streaming (about one reading a second). Pi-lomar takes its own
+       pictures with rpicam-still and only holds the camera while it shoots, so at Pi-lomar's menu the camera
+       is free. It's closed again as soon as the meter stops.
+    2. If Picamera2 isn't installed or can't open the camera: Pi-lomar's own capture, one picture at a time
+       (slower, a reading every few seconds). With Pi-lomar's camera disabled these are simulated star fields,
+       which is enough to try the meter indoors.
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+
+# ---------------------------------------------------------------------- measuring
+
+@dataclass
+class StarWidth:
+    x: float
+    y: float
+    width_px: float      # FWHM-like width across the narrow direction.
+    length_px: float     # The same along the long direction (trailing shows up here).
+    flux: float
+    peak: float
+
+
+@dataclass
+class Reading:
+    width_px: float | None           # Median star width; None when no usable stars were found.
+    stars: list[StarWidth] = field(default_factory=list)
+    background: float = 0.0
+    noise: float = 0.0
+    saturated_skipped: int = 0
+    note: str = ""
+
+
+def _gray(image: np.ndarray) -> np.ndarray:
+    """Green channel of a colour picture (the sharpest, and half the sensor's pixels); grey as is."""
+    if image.ndim == 3:
+        return image[:, :, 1].astype(np.float32)
+    return image.astype(np.float32)
+
+
+def _sky(gray: np.ndarray) -> tuple[float, float]:
+    """Sky level and noise (median and MAD of a sample of pixels: stars barely move either)."""
+    sample = gray[::7, ::7].ravel()
+    bg = float(np.median(sample))
+    mad = float(np.median(np.abs(sample - bg)))
+    return bg, max(mad * 1.4826, 0.5)
+
+
+def star_width(patch: np.ndarray, noise: float) -> StarWidth | None:
+    """Width of the one star in `patch` from the second moments of its light above the local sky."""
+    edge = np.concatenate([patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]])
+    f = patch - float(np.median(edge))
+    mask = f > 3.0 * noise
+    if mask.sum() < 3:
+        return None
+    # Keep only the blob joined to the brightest pixel (not a neighbour's light at the edge of the patch).
+    n, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+    peak_at = np.unravel_index(np.argmax(np.where(mask, f, -np.inf)), f.shape)
+    keep = labels == labels[peak_at]
+    w = np.where(keep, f, 0.0)
+    total = float(w.sum())
+    if total <= 0:
+        return None
+    ys, xs = np.indices(w.shape, dtype=np.float32)
+    cx, cy = float((w * xs).sum() / total), float((w * ys).sum() / total)
+    dx, dy = xs - cx, ys - cy
+    cxx, cyy, cxy = (float((w * dx * dx).sum() / total), float((w * dy * dy).sum() / total),
+                     float((w * dx * dy).sum() / total))
+    half_trace, root = (cxx + cyy) / 2, math.sqrt(max(((cxx - cyy) / 2) ** 2 + cxy ** 2, 0.0))
+    small, large = max(half_trace - root, 1e-6), max(half_trace + root, 1e-6)
+    to_fwhm = 2.3548  # sigma -> FWHM for a Gaussian star.
+    return StarWidth(cx, cy, to_fwhm * math.sqrt(small), to_fwhm * math.sqrt(large), total,
+                     float(patch[peak_at]))
+
+
+def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = None) -> Reading:
+    """Median width of the brightest unsaturated stars in a picture."""
+    gray = _gray(image)
+    if saturation is None:
+        saturation = 255.0 if image.dtype == np.uint8 else float(np.iinfo(image.dtype).max
+                                                                  if np.issubdtype(image.dtype, np.integer)
+                                                                  else gray.max())
+    bg, noise = _sky(gray)
+    mask = (gray > bg + 6.0 * noise).astype(np.uint8)
+    n, _labels, stats, _cent = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    h, w = gray.shape
+    cands = []
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if area < 3 or area > 20000:
+            continue  # Hot pixel or a huge blob (the Moon, a light).
+        if x <= 2 or y <= 2 or x + bw >= w - 2 or y + bh >= h - 2:
+            continue  # Cut off by the edge of the picture.
+        cands.append((area, x, y, bw, bh))
+    cands.sort(reverse=True)
+    stars, skipped = [], 0
+    for area, x, y, bw, bh in cands[:max_stars * 6]:
+        pad = max(bw, bh) + 6
+        x0, y0 = max(0, x - pad), max(0, y - pad)
+        x1, y1 = min(w, x + bw + pad), min(h, y + bh + pad)
+        patch = gray[y0:y1, x0:x1]
+        if patch.max() >= 0.95 * saturation:
+            skipped += 1      # A clipped core makes a star look wider than it is.
+            continue
+        s = star_width(patch, noise)
+        if s is None:
+            continue
+        s.x += x0
+        s.y += y0
+        stars.append(s)
+        if len(stars) >= max_stars:
+            break
+    if not stars:
+        note = "no unsaturated stars: lower the gain or exposure" if skipped else \
+            "no stars found: check the lens cap, clouds, or that the camera points at the sky"
+        return Reading(None, [], bg, noise, skipped, note)
+    width = float(np.median([s.width_px for s in stars]))
+    return Reading(width, stars, bg, noise, skipped)
+
+
+def star_crop(image: np.ndarray, star: StarWidth, size: int = 48, scale: int = 5) -> bytes:
+    """A blown-up JPEG of one star, stretched so its shape is easy to see on a phone."""
+    gray = _gray(image)
+    h, w = gray.shape
+    half = size // 2
+    x0, y0 = int(round(star.x)) - half, int(round(star.y)) - half
+    crop = np.zeros((size, size), np.float32)
+    sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x0 + size), min(h, y0 + size)
+    crop[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = gray[sy0:sy1, sx0:sx1]
+    lo, hi = float(np.percentile(crop, 20)), float(crop.max())
+    img = np.clip((crop - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.5 * 255
+    img = cv2.resize(img.astype(np.uint8), (size * scale, size * scale), interpolation=cv2.INTER_NEAREST)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return buf.tobytes() if ok else b""
+
+
+# ---------------------------------------------------------------------- the meter's state
+
+def bar(width_px: float | None, cells: int = 20) -> str:
+    """A text bar: full at 1.5 px (very sharp for this camera), empty at 15 px (badly out of focus)."""
+    if width_px is None:
+        return "·" * cells
+    lo, hi = math.log(1.5), math.log(15.0)
+    fill = (hi - math.log(max(width_px, 0.01))) / (hi - lo)
+    k = int(round(min(1.0, max(0.0, fill)) * cells))
+    return "█" * k + "░" * (cells - k)
+
+
+class FocusMeter:
+    """Keeps the readings: latest, best so far, and whether the last turn made it better or worse."""
+
+    STEADY = 0.03  # Within 3% of the previous readings counts as no change (noise between pictures).
+
+    def __init__(self, source_name: str = ""):
+        self.source = source_name
+        self.readings: list[float | None] = []
+        self.best: float | None = None
+        self.best_n: int = 0
+        self.latest: Reading | None = None
+        self.started = time.time()
+        self.crop: bytes = b""
+
+    def add(self, r: Reading) -> dict:
+        self.latest = r
+        self.readings.append(r.width_px)
+        if r.width_px is not None and (self.best is None or r.width_px < self.best):
+            self.best, self.best_n = r.width_px, len(self.readings)
+        return self.state()
+
+    def trend(self) -> str:
+        """'better', 'worse' or 'steady': the latest reading against the two before it."""
+        vals = [v for v in self.readings[-3:] if v is not None]
+        if len(vals) < 2 or self.readings[-1] is None:
+            return "steady"
+        prev = sum(vals[:-1]) / len(vals[:-1])
+        now = vals[-1]
+        if now < prev * (1 - self.STEADY):
+            return "better"
+        if now > prev * (1 + self.STEADY):
+            return "worse"
+        return "steady"
+
+    def state(self) -> dict:
+        r = self.latest
+        return {
+            "n": len(self.readings),
+            "width_px": None if r is None else r.width_px,
+            "stars": 0 if r is None else len(r.stars),
+            "best_px": self.best,
+            "best_n": self.best_n,
+            "trend": self.trend(),
+            "bar": bar(None if r is None else r.width_px),
+            "history": [None if v is None else round(v, 2) for v in self.readings[-60:]],
+            "note": "" if r is None else r.note,
+            "source": self.source,
+            "elapsed_s": round(time.time() - self.started),
+        }
+
+    def line(self) -> str:
+        """One line for Pi-lomar's terminal."""
+        s = self.state()
+        if s["width_px"] is None:
+            return f"  [{s['n']:3d}] {s['bar']}  {s['note']}"
+        arrow = {"better": "▼ better", "worse": "▲ worse ", "steady": "= steady"}[s["trend"]]
+        return (f"  [{s['n']:3d}] star width {s['width_px']:5.2f} px  {s['bar']}  {arrow}   "
+                f"best {s['best_px']:.2f} px (#{s['best_n']})  {s['stars']} stars")
+
+
+# ---------------------------------------------------------------------- picture sources
+
+class StreamCamera:
+    """Picamera2 kept open: one full-resolution picture per exposure, no start-up delay between them."""
+
+    name = "camera stream"
+
+    def __init__(self, exposure_s: float, gain: float):
+        from picamera2 import Picamera2  # Only on the Pi; the import error sends us to the fallback.
+        self.cam = Picamera2()
+        try:
+            cfg = self.cam.create_still_configuration(
+                main={"size": self.cam.sensor_resolution, "format": "RGB888"}, buffer_count=2)
+            self.cam.configure(cfg)
+            us = int(exposure_s * 1_000_000)
+            controls = {"AeEnable": False, "AwbEnable": False, "ExposureTime": us,
+                        "AnalogueGain": float(gain), "FrameDurationLimits": (us, us + 100_000)}
+            self.cam.set_controls(controls)
+            self.cam.start()
+            self.cam.capture_array("main")  # The first frame can still have the old exposure.
+        except Exception:
+            self.close()
+            raise
+
+    def grab(self) -> np.ndarray:
+        return self.cam.capture_array("main")
+
+    def close(self) -> None:
+        try:
+            self.cam.stop()
+        except Exception:
+            pass
+        try:
+            self.cam.close()
+        except Exception:
+            pass
+
+
+class StillsCamera:
+    """One picture at a time through Pi-lomar's own capture (rpicam-still, or simulated when disabled)."""
+
+    def __init__(self, adapter, exposure_s: float, gain: float):
+        self.adapter, self.exposure_s, self.gain = adapter, exposure_s, gain
+        self.name = "Pi-lomar's camera, one picture at a time" if adapter.camera_enabled() \
+            else "simulated pictures (Pi-lomar's camera is disabled)"
+
+    def grab(self) -> np.ndarray:
+        path, _when = self.adapter.capture(self.exposure_s, self.gain)
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if image is None:
+            raise RuntimeError(f"couldn't read {path}")
+        return image[:, :, ::-1]  # OpenCV reads BGR; keep the channels in RGB order like Picamera2.
+
+    def close(self) -> None:
+        pass
+
+
+def open_camera(adapter, exposure_s: float, gain: float, prefer_stream: bool = True):
+    """The fastest picture source that works here, and why the others weren't used."""
+    why = ""
+    if prefer_stream and adapter.camera_enabled():
+        try:
+            return StreamCamera(exposure_s, gain), why
+        except ImportError:
+            why = "Picamera2 isn't installed, so pictures are taken one at a time (slower)."
+        except Exception as e:  # Camera busy, or another problem: Pi-lomar's capture still works.
+            why = f"Couldn't stream from the camera ({e}); taking pictures one at a time instead."
+    return StillsCamera(adapter, exposure_s, gain), why

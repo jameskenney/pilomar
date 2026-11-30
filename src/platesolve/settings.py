@@ -21,6 +21,9 @@ PILOMAR_DEFAULTS: dict = {
         "regoto_after_s": 30,           # A GOTO longer than this is followed by a short second GOTO (0 = never).
         # Picture used for plate solving, taken with Pi-lomar's camera settings.
         "capture": {"exposure_s": 2.0, "gain": 8.0},
+        # Live focus meter. exposure_s None: 1 s, or 0.5 s for lenses over 30mm (stars trail more at the menu,
+        # where Pi-lomar doesn't track). stream: keep the camera open with Picamera2 when it's installed.
+        "focus": {"exposure_s": None, "gain": 16.0, "stream": True, "max_minutes": 30},
         # Wait this long for a Tune move to be acknowledged by the microcontroller.
         "tune_timeout_s": 120,
     },
