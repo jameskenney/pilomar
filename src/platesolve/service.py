@@ -76,6 +76,14 @@ class PlateSolveService:
         lens = getattr(p, "LensLength", None)
         if isinstance(lens, (int, float)) and "optics" not in self._user_cfg():
             self.cfg["optics"]["focal_length_mm"] = float(lens)
+        # Centring tolerance as a share of the field: 0.1 degree on the 16mm lens's 22.7 degree field,
+        # about 0.03 on a 50mm lens. A fixed 0.1 would leave a 50mm target visibly off-centre.
+        if "tolerance_deg" not in self._user_cfg().get("centering", {}):
+            try:
+                tol = expected_fov_width(self.cfg) * 0.0044
+                self.cfg["centering"]["tolerance_deg"] = round(min(0.2, max(0.02, tol)), 3)
+            except Exception as e:
+                self.adapter.log("platesolve: tolerance not scaled to the field:", e, level="warning")
 
     def _user_cfg(self) -> dict:
         try:
@@ -295,8 +303,13 @@ class PlateSolveService:
         if res.iterations and res.iterations[-1].solution:
             last = res.iterations[-1]
             self._remember(last.image, last.solution, target, last.error)
+        if not res.success and self._close_enough(res):
+            res.success = True
+            res.reason = (f"close enough: {res.final_error:.3f}° (the corrections were swinging either side, "
+                          f"usually gear slack; tolerance {self.cfg['centering']['tolerance_deg']}°)")
+            print(f"  {res.reason}")
         if not res.success:
-            raise RuntimeError(res.reason)
+            raise RuntimeError(res.reason + self._obstruction_hint(target, site, res))
         self._reanchor_ledger(model, state)
         if not self.adapter.observation_running():
             last_err = res.iterations[-1].error if res.iterations else None
@@ -305,6 +318,36 @@ class PlateSolveService:
             job.message = res.reason
         return {"success": res.success, "reason": res.reason, "final_error_deg": res.final_error,
                 "pictures": len(res.iterations)}
+
+    SWING_ACCEPT_DEG = 0.3
+
+    def _close_enough(self, res) -> bool:
+        """Accept a centring that ends swinging either side of the target within SWING_ACCEPT_DEG.
+
+        When gear slack is larger than the setting, each correction can overshoot and the error
+        flips sign on an axis. More pictures don't help; the final approach then fixes the slack.
+        """
+        errs = [it.error for it in res.iterations if it.error]
+        if len(errs) < 3 or res.final_error is None or res.final_error > self.SWING_ACCEPT_DEG:
+            return False
+        for key in ("d_az_deg", "d_alt_deg"):
+            signs = [(e[key] > 0) - (e[key] < 0) for e in errs[-3:]]
+            if 0 not in signs and signs[0] != signs[1] and signs[1] != signs[2]:
+                return True
+        return False
+
+    def _obstruction_hint(self, target: Target, site, res) -> str:
+        """For a failed solve, say what usually causes it here: something in the way, dew, cloud."""
+        if "solve" not in res.reason:
+            return ""
+        az, alt = self._az_alt(target, site, astro.utcnow())
+        if self.horizon().blocked(az, alt):
+            return f". {target.id} is behind your horizon mask: something is probably in the way"
+        times = [it.solution.get("solve_seconds") for it in res.iterations
+                 if it.solution and it.solution.get("solve_seconds")]
+        slow = f" (solves were taking up to {max(times):.0f} s)" if times and max(times) > 20 else ""
+        return (f". At azimuth {az:.0f}°, altitude {alt:.0f}°{slow}: check for a tree or building in the way, "
+                "dew on the lens, or cloud. If it's an obstruction, add it to the horizon mask")
 
     def _reanchor_ledger(self, model: PointingModel | None, state: PointingState) -> None:
         """After a successful centring the camera is on target, so set the Tune record to what the model says.
@@ -511,9 +554,10 @@ class PlateSolveService:
         horizon = self.horizon()
         candidates = [t for t in Catalog(self.cfg["pilomar_root"]).all()
                       if not horizon.blocked(*self._az_alt(t, site, now))]
+        max_alt = float(al.get("max_alt_deg", 80))
         targets = choose_alignment_targets(candidates, site, now, points, min_alt=min_alt,
-                                           max_alt=float(al.get("max_alt_deg", 80)),
-                                           az_range=al.get("az_range"))
+                                           max_alt=max_alt, az_range=al.get("az_range"))
+        targets = self._with_high_stars(targets, candidates, site, now, max_alt)
         if len(targets) < 3:
             raise RuntimeError("fewer than 3 usable targets above the horizon")
         images = self.adapter.session_images()
@@ -563,6 +607,32 @@ class PlateSolveService:
         simple = fit_model(samples, terms=["IA", "IE", "AN", "AW"])
         print(f"Using the 4-term model, not {', '.join(extra)}: {why}.")
         return simple
+
+    def _with_high_stars(self, chosen, candidates, site, now, max_alt, need: int = 2):
+        """Swap in high targets until 2 are above 60 degrees, so the full model can be fitted.
+
+        Spreading points evenly over the visible sky picks mostly low ones (there is more sky low down);
+        the collimation and axes-not-square terms need some high points too. Each swap replaces the low
+        target that has another chosen target closest to it, so the spread suffers least.
+        """
+        def alt_az(t):
+            az, alt = self._az_alt(t, site, now)
+            return alt, az
+        chosen = list(chosen)
+        high = lambda t: 60 <= alt_az(t)[0] <= max_alt
+        spare = [t for t in candidates if high(t) and t not in chosen]
+        while sum(map(high, chosen)) < need and spare and len(chosen) > need:
+            def gap(t, others):
+                a1, z1 = alt_az(t)
+                return min(astro.angular_separation(z1, a1, alt_az(o)[1], alt_az(o)[0]) for o in others)
+            lows = [t for t in chosen if not high(t)]
+            drop = min(lows, key=lambda t: gap(t, [o for o in chosen if o is not t]))
+            chosen.remove(drop)
+            pick = max(spare, key=lambda t: gap(t, chosen))
+            spare.remove(pick)
+            chosen.append(pick)
+        chosen.sort(key=lambda t: alt_az(t)[1])          # One sweep round in azimuth.
+        return chosen
 
     def horizon(self) -> Horizon:
         return Horizon(self.cfg.get("horizon"))

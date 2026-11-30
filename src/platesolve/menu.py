@@ -104,7 +104,6 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
             if not s.adapter.ask_session_complete():  # Pi-lomar's own question.
                 return
             r = s.align(min_alt=float(min_alt), session_complete=True)
-        print(r["description"])
 
     def backlash():
         # Option 5. Saved in data/platesolve/backlash.json and added to Tune moves that reverse a motor.
@@ -187,9 +186,9 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
     options = {
         "Centre":     {"label": "Centre on current target",        "bold": True, "call": _friendly(centre)},
         "GotoCentre": {"label": "GOTO and centre a target",        "bold": True, "call": _friendly(goto_centre)},
-        "Solve":      {"label": "Solve a picture",                 "call": _friendly(solve_picture), "break": True},
-        "Align":      {"label": "Startup alignment",               "call": _friendly(align)},
-        "Backlash":   {"label": "Measure gear slack (backlash)",   "call": _friendly(backlash), "break": True},
+        "Solve":      {"label": "Solve a picture",                 "call": _friendly(solve_picture)},
+        "Align":      {"label": "Startup alignment",               "call": _friendly(align), "break": True},
+        "Backlash":   {"label": "Measure gear slack (backlash)",   "call": _friendly(backlash)},
         "Web":        {"label": "Web page start/stop",             "call": _friendly(web)},
         "Settings":   {"label": "Settings and status",             "call": _friendly(settings_status)},
     }

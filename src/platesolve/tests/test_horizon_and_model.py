@@ -62,3 +62,38 @@ class SaferModelTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CentringRulesTest(Base):
+    def test_tolerance_scales_with_the_field(self):
+        tol16 = self.service.cfg["centering"]["tolerance_deg"]
+        self.assertAlmostEqual(tol16, 0.1, delta=0.015)          # 16mm, ~22.6 degree field.
+        self.g["Parameters"].LensLength = 50.0
+        self.service._sync_from_pilomar()
+        tol50 = self.service.cfg["centering"]["tolerance_deg"]
+        self.assertLess(tol50, 0.045)
+        self.assertGreaterEqual(tol50, 0.02)
+
+    def test_swinging_errors_are_close_enough(self):
+        from types import SimpleNamespace as NS
+        it = lambda az, alt: NS(error={"d_az_deg": az, "d_alt_deg": alt})
+        swing = NS(iterations=[it(0.4, 0.05), it(-0.2, 0.04), it(0.15, 0.03)], final_error=0.12)
+        self.assertTrue(self.service._close_enough(swing))
+        steady = NS(iterations=[it(0.4, 0.05), it(0.3, 0.04), it(0.2, 0.03)], final_error=0.15)
+        self.assertFalse(self.service._close_enough(steady))
+        far = NS(iterations=[it(0.9, 0), it(-0.8, 0), it(0.7, 0)], final_error=0.7)
+        self.assertFalse(self.service._close_enough(far))
+
+    def test_alignment_gets_two_high_targets_when_it_can(self):
+        from platesolve.engine import astro
+        from platesolve.engine.align import choose_alignment_targets
+        from platesolve.engine.catalog import Catalog
+        site, now = self.adapter.site(), astro.utcnow()
+        cands = Catalog(self.service.cfg["pilomar_root"]).all()
+        alt = lambda t: astro.j2000_to_altaz(t.ra_deg, t.dec_deg, site, now)[0]
+        if sum(60 <= alt(t) <= 80 for t in cands) < 2:
+            self.skipTest("not enough high targets in the test catalogue right now")
+        first = choose_alignment_targets(cands, site, now, 6, min_alt=25, max_alt=80)
+        picked = self.service._with_high_stars(first, cands, site, now, 80)
+        self.assertEqual(len(picked), len(first))
+        self.assertGreaterEqual(sum(60 <= alt(t) <= 80 for t in picked), 2)
