@@ -15907,7 +15907,15 @@ def CameraHandler(outboundqueue,inboundqueue):
                         DriftY = None
                     CamLog.Log('CameraHandler: Tracking: Align DriftTracker trusted driftx',DriftX,'drifty',DriftY,terminal=False)
                     if DriftX != None:
-                        AzDriftSteps = int(DriftX / az_pixels_per_fullstep)
+                        # Image X is a sky angle, but azimuth degrees shrink by cos(altitude) on the sky, so a motor
+                        # step moves the picture less the higher the target is (68% at altitude 47). Without this the
+                        # azimuth drift was only partly corrected. Capped at 80 degrees, where azimuth gets extreme.
+                        try:
+                            _, drift_alt = ObsSession.Target.AzAltDegrees(time=Datetime2Ts(obs_start))
+                            az_sky_scale = 1.0 / math.cos(math.radians(min(abs(drift_alt),80.0)))
+                        except Exception:
+                            az_sky_scale = 1.0
+                        AzDriftSteps = int(DriftX * az_sky_scale / az_pixels_per_fullstep)
                         AltDriftSteps = int(DriftY / alt_pixels_per_fullstep) * -1 # Invert result to convert from IMAGE Y direction to Motor Alt direction.
                         CamLog.Log('CameraHandler: Tracking: Align DriftTracker Predicted drift: x=' + str(round(DriftX,2)) + '(' + str(AzDriftSteps) + 'steps), y=' + str(round(DriftY,2)) + '(' + str(AltDriftSteps) + 'steps)',terminal=False)
                     DriftWindow.Print(NowHMS() + ' DriftTracker Drift result: ' + str(DriftX) + ',' + str(DriftY) + ' px; ' + str(AzDriftSteps) + ',' + str(AltDriftSteps) + ' steps.')
