@@ -763,7 +763,9 @@ class PlateSolveService:
         c = self.cfg["pilomar"].get("focus", {})
         exposure = c.get("exposure_s")
         if not exposure:
-            exposure = 0.5 if float(self.cfg["optics"].get("focal_length_mm", 16)) > 30 else 1.0
+            # Long lenses gather fewer stars per pixel area: 2 s shows plenty at 50mm f/2.8 (0.5 s showed a
+            # handful, 30 Nov). Drift during it only lengthens stars, and the width is measured across them.
+            exposure = 2.0 if float(self.cfg["optics"].get("focal_length_mm", 16)) > 30 else 1.0
         gain = float(c.get("gain", 16.0))
         limit = time.monotonic() + 60 * float(c.get("max_minutes", 30))
         from . import focus as fm
@@ -782,8 +784,7 @@ class PlateSolveService:
                 reading = fm.measure(image)
                 meter.add(reading)
                 if reading.stars:
-                    meter.crop = fm.star_crop(image, min(reading.stars,
-                                                         key=lambda st: abs(st.width_px - reading.width_px)))
+                    meter.crop = fm.star_crop(image, max(reading.stars, key=lambda st: st.flux))  # Brightest.
                 if job:
                     job.message = meter.line().strip()
                 if on_update:

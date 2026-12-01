@@ -98,14 +98,18 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
                                                                   if np.issubdtype(image.dtype, np.integer)
                                                                   else gray.max())
     bg, noise = _sky(gray)
-    mask = (gray > bg + 6.0 * noise).astype(np.uint8)
+    # Find stars on a 3x3 median-filtered copy: a hot pixel or a single noise spike is one pixel wide and
+    # vanishes there, while a real star (several pixels) survives. Without this, short exposures with few
+    # real stars measured hot pixels as tiny 'sharp stars' that didn't change with focus (30 Nov, 50mm).
+    smooth = cv2.medianBlur(gray, 3)
+    mask = (smooth > bg + 8.0 * noise).astype(np.uint8)
     n, _labels, stats, _cent = cv2.connectedComponentsWithStats(mask, connectivity=8)
     h, w = gray.shape
     cands = []
     for i in range(1, n):
         x, y, bw, bh, area = stats[i]
-        if area < 3 or area > 20000:
-            continue  # Hot pixel or a huge blob (the Moon, a light).
+        if area < 4 or area > 20000:
+            continue  # Noise or a huge blob (the Moon, a light).
         if x <= 2 or y <= 2 or x + bw >= w - 2 or y + bh >= h - 2:
             continue  # Cut off by the edge of the picture.
         cands.append((area, x, y, bw, bh))
@@ -115,11 +119,11 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
         pad = max(bw, bh) + 6
         x0, y0 = max(0, x - pad), max(0, y - pad)
         x1, y1 = min(w, x + bw + pad), min(h, y + bh + pad)
-        patch = gray[y0:y1, x0:x1]
-        if patch.max() >= 0.95 * saturation:
+        if gray[y0:y1, x0:x1].max() >= 0.95 * saturation:
             skipped += 1      # A clipped core makes a star look wider than it is.
             continue
-        s = star_width(patch, noise)
+        # Measured on the median-filtered copy too, so a hot pixel beside a star can't take its place.
+        s = star_width(smooth[y0:y1, x0:x1], noise)
         if s is None:
             continue
         s.x += x0
@@ -127,10 +131,14 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
         stars.append(s)
         if len(stars) >= max_stars:
             break
-    if not stars:
-        note = "no unsaturated stars: lower the gain or exposure" if skipped else \
-            "no stars found: check the lens cap, clouds, or that the camera points at the sky"
-        return Reading(None, [], bg, noise, skipped, note)
+    if len(stars) < 3:
+        if skipped and not stars:
+            note = "no unsaturated stars: lower the gain or exposure"
+        elif stars:
+            note = f"only {len(stars)} star(s): too few to trust; longer exposure or far out of focus?"
+        else:
+            note = "no stars found: check the lens cap, clouds, or that the camera points at the sky"
+        return Reading(None, stars, bg, noise, skipped, note)
     width = float(np.median([s.width_px for s in stars]))
     return Reading(width, stars, bg, noise, skipped)
 
@@ -166,7 +174,7 @@ def bar(width_px: float | None, cells: int = 20) -> str:
 class FocusMeter:
     """Keeps the readings: latest, best so far, and whether the last turn made it better or worse."""
 
-    STEADY = 0.03  # Within 3% of the previous readings counts as no change (noise between pictures).
+    STEADY = 0.06  # Within 6% counts as no change: readings vary that much picture to picture (seeing, noise).
 
     def __init__(self, source_name: str = ""):
         self.source = source_name
@@ -185,12 +193,19 @@ class FocusMeter:
         return self.state()
 
     def trend(self) -> str:
-        """'better', 'worse' or 'steady': the latest reading against the two before it."""
-        vals = [v for v in self.readings[-3:] if v is not None]
-        if len(vals) < 2 or self.readings[-1] is None:
+        """'better', 'worse' or 'steady': the last 3 readings against the 3 before them.
+
+        Comparing single readings flipped between better and worse with the ring untouched (30 Nov):
+        averaging 3 against 3 follows a real turn of the ring but not picture-to-picture noise.
+        """
+        if self.readings and self.readings[-1] is None:
             return "steady"
-        prev = sum(vals[:-1]) / len(vals[:-1])
-        now = vals[-1]
+        vals = [v for v in self.readings[-6:] if v is not None]
+        if len(vals) < 2:
+            return "steady"
+        k = min(3, len(vals) // 2) or 1
+        prev = sum(vals[-2 * k:-k]) / k
+        now = sum(vals[-k:]) / k
         if now < prev * (1 - self.STEADY):
             return "better"
         if now > prev * (1 + self.STEADY):
