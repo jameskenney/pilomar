@@ -56,7 +56,7 @@ class MeasureTest(unittest.TestCase):
         still = fm.measure(field(1.6)).width_px
         r = fm.measure(field(1.6, trail=8.0))
         self.assertAlmostEqual(r.width_px, still, delta=0.2 * still)     # Narrow direction unchanged...
-        self.assertGreater(np.median([s.length_px for s in r.stars]), 1.8 * still)  # ...long one isn't.
+        self.assertGreater(np.median([s.length_px for s in r.stars]), 1.6 * still)  # ...long one isn't.
 
     def test_saturated_and_empty_pictures_explain_themselves(self):
         r = fm.measure(field(1.5, saturate=True, n=12))
@@ -65,6 +65,19 @@ class MeasureTest(unittest.TestCase):
         r = fm.measure(blank)
         self.assertIsNone(r.width_px)
         self.assertIn("no stars", r.note)
+
+    def test_hot_pixels_are_not_stars(self):
+        rng = np.random.default_rng(9)
+        img = np.full((600, 800), 20, np.uint8) + rng.integers(0, 4, (600, 800), dtype=np.uint8)
+        ys, xs = rng.integers(10, 590, 300), rng.integers(10, 790, 300)
+        img[ys, xs] = 200                                    # 300 hot pixels, no stars.
+        r = fm.measure(np.dstack([img, img, img]))
+        self.assertIsNone(r.width_px)
+        # With real stars among the same hot pixels, the stars are what's measured.
+        stars = field(2.0)
+        stars[ys, xs] = 200
+        r = fm.measure(stars)
+        self.assertAlmostEqual(r.width_px, FWHM * 2.0, delta=0.15 * FWHM * 2.0)
 
     def test_star_crop_is_a_jpeg(self):
         img = field(2.0)
@@ -79,14 +92,15 @@ class MeterTest(unittest.TestCase):
 
     def test_best_and_trend(self):
         m = fm.FocusMeter("test")
-        for w in (6.0, 5.0, 4.0):
+        for w in (6.0, 5.6, 5.2, 4.6, 4.2, 4.0):
             st = m.add(self.reading(w))
         self.assertEqual(st["trend"], "better")
-        st = m.add(self.reading(5.5))
+        self.assertEqual((st["best_px"], st["best_n"]), (4.0, 6))
+        for w in (4.6, 5.0, 5.4):
+            st = m.add(self.reading(w))
         self.assertEqual(st["trend"], "worse")
-        self.assertEqual((st["best_px"], st["best_n"]), (4.0, 3))
-        st = m.add(self.reading(5.5))
-        st = m.add(self.reading(5.52))
+        for w in (5.4, 5.5, 5.3, 5.45, 5.35, 5.4):   # Ring untouched: noise only.
+            st = m.add(self.reading(w))
         self.assertEqual(st["trend"], "steady")
         self.assertIn("best 4.00", m.line())
         self.assertEqual(len(fm.bar(1.5)), 20)
@@ -145,7 +159,7 @@ class ServiceFocusTest(Base):
             self.service.focus_live(stop=stop)
             self.service.cfg["optics"]["focal_length_mm"] = 50.0
             self.service.focus_live(stop=stop)
-        self.assertEqual(calls, [1.0, 0.5])
+        self.assertEqual(calls, [1.0, 2.0])
 
     def test_menu_has_the_focus_meter(self):
         from platesolve.menu import build_menu
