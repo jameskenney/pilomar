@@ -19,8 +19,24 @@ PILOMAR_DEFAULTS: dict = {
         # After Pi-lomar's own GOTO target, take a picture and centre it.
         "auto_centre_after_goto": False,
         "regoto_after_s": 30,           # A GOTO longer than this is followed by a short second GOTO (0 = never).
-        # Picture used for plate solving, taken with Pi-lomar's camera settings.
-        "capture": {"exposure_s": 2.0, "gain": 8.0},
+        # Pictures taken for plate solving. These are separate from Pi-lomar's own exposure (main menu 6), which
+        # stays free for the photos: a planet can be shot at 0.5 s while the solver still sees enough stars.
+        # exposure_s / gain null = the default for the lens chosen in Pi-lomar (Camera tools -> Choose lens),
+        # from "by_lens" below; a number here is used for every lens.
+        "capture": {
+            "exposure_s": None,
+            "gain": None,
+            # Focal length (mm) -> [exposure s, gain]. Lenses not listed use the nearest one.
+            # Pi-lomar doesn't track while it waits at the menu, so long lenses get more gain rather than
+            # longer exposures: 2 s keeps star trails under about 5 pixels even on the 50mm.
+            "by_lens": {
+                "6": [1.0, 4.0],
+                "16": [2.0, 8.0],
+                "25": [2.0, 12.0],
+                "35": [2.0, 16.0],
+                "50": [2.0, 16.0],
+            },
+        },
         # Live focus meter. exposure_s None: 1 s, or 2 s for lenses over 30mm (fewer stars per picture; trailing
         # where Pi-lomar doesn't track). stream: keep the camera open with Picamera2 when it's installed.
         "focus": {"exposure_s": None, "gain": 16.0, "stream": True, "max_minutes": 30},
@@ -98,3 +114,31 @@ def save_user_value(cfg: dict, dotted_key: str, value) -> Path:
     tmp.write_text(json.dumps(user, indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return path
+
+
+def solve_exposure(cfg: dict) -> tuple[float, float, str]:
+    """(exposure s, gain, where it came from) for plate-solve pictures, for the lens in use."""
+    c = cfg["pilomar"]["capture"]
+    table = {}
+    for k, v in (c.get("by_lens") or {}).items():
+        try:
+            table[float(k)] = (float(v[0]), float(v[1]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    try:
+        f = float(cfg.get("optics", {}).get("focal_length_mm") or 16)
+    except (TypeError, ValueError):
+        f = 16.0
+    if table:
+        nearest = min(table, key=lambda k: (abs(k - f), k))
+        exp, gain = table[nearest]
+        source = f"{f:g}mm lens default" if nearest == f else f"default for {nearest:g}mm, nearest to {f:g}mm"
+    else:
+        exp, gain, source = 2.0, 8.0, "built-in default"
+    if c.get("exposure_s") is not None or c.get("gain") is not None:
+        source = "settings file"
+    if c.get("exposure_s") is not None:
+        exp = float(c["exposure_s"])
+    if c.get("gain") is not None:
+        gain = float(c["gain"])
+    return exp, gain, source

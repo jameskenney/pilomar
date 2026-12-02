@@ -29,7 +29,17 @@ The last option on Pi-lomar's main menu. Existing option numbers don't change.
 | 7 Live focus meter | Streams short pictures and shows the star width in pixels (smaller is sharper), better/worse, and the best so far, while you turn the focus ring. Enter stops it. Also on the web page's Focus tab, to watch from a phone at the telescope. Not during an observation (it needs the camera). |
 | 8 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off and the optional GPS. |
 
-Pictures use Pi-lomar's camera with a 2 s exposure at gain 8 (change in the settings file). With Pi-lomar's camera disabled, Pi-lomar draws a simulated star field instead, so everything can be tried indoors.
+Plate-solve pictures use Pi-lomar's camera with their own exposure, separate from Pi-lomar's exposure setting (main menu 6), so the photos can use whatever suits the target: a planet at 0.5 s, say, while the solver still sees enough stars. The default follows the lens chosen in Camera tools → Choose lens:
+
+| Lens | Solve picture |
+|---|---|
+| 6mm | 1 s, gain 4 |
+| 16mm | 2 s, gain 8 |
+| 25mm | 2 s, gain 12 |
+| 35mm | 2 s, gain 16 |
+| 50mm | 2 s, gain 16 |
+
+Other focal lengths use the nearest one. Long lenses get more gain rather than longer exposures, because Pi-lomar doesn't track while it waits at the menu: 2 s keeps star trails under about 5 pixels on the 50mm. Settings and status shows what's in use; change it in the settings file (`capture.exposure_s` / `capture.gain` for every lens, or `capture.by_lens`). With Pi-lomar's camera disabled, Pi-lomar draws a simulated star field instead, so everything can be tried indoors.
 
 ## Web page
 
@@ -66,7 +76,7 @@ It shows the fix, the number of satellites and how far the Pi's clock is from GP
 
 ```json
 {
-  "pilomar": {"auto_centre_after_goto": true, "capture": {"exposure_s": 4, "gain": 16}},
+  "pilomar": {"auto_centre_after_goto": true, "capture": {"by_lens": {"50": [3, 16]}}},
   "web": {"enabled": true, "control_pin": "2468"},
   "centering": {"tolerance_deg": 0.05}
 }
