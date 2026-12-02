@@ -177,10 +177,11 @@ class ServiceTest(Base):
         from platesolve.engine.model import PointingState
         d = Path(self.service.cfg["data_dir"])
         d.mkdir(parents=True, exist_ok=True)
-        (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.0}))
+        # Centre first with no slack setting: the fake mount has none, and a 0.5 setting during the GOTO's own
+        # centring can make it overshoot back and forth at some times of day (it failed this way at 06:40 CST).
+        (d / "backlash.json").write_text(json.dumps({"az_deg": 0.0, "alt_deg": 0.0}))
         self.service.goto(name=POLARIS, centre=True)
-        # The GOTO's own centring may already have run a final approach and learned a new slack value
-        # (depending on which way Polaris is moving at test time), so set the slack again here.
+        # Now the slack setting this test is about.
         (d / "backlash.json").write_text(json.dumps({"az_deg": 0.5, "alt_deg": 0.0}))
         target = self.service.current_engine_target()
         site, source, solver, mount, log = self.service._parts()

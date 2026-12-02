@@ -403,8 +403,9 @@ class PilomarCameraSource(Source):
         self.adapter = adapter
 
     def capture(self):
-        c = self.cfg["pilomar"]["capture"]
-        return self.adapter.capture(float(c["exposure_s"]), float(c["gain"]))
+        from .settings import solve_exposure
+        exposure, gain, _source = solve_exposure(self.cfg)
+        return self.adapter.capture(exposure, gain)
 
 
 # ---------------------------------------------------------------------- hooks used by pilomar.py

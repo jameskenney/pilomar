@@ -166,6 +166,9 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(f"Auto-centre       : {'on' if st['auto_centre'] else 'off'}")
         print(f"Web page          : {s.web.url() if s.web and s.web.running() else 'off'}")
         print(f"Horizon mask      : {s.horizon().describe()}")
+        from .settings import solve_exposure
+        exp, gain, source = solve_exposure(s.cfg)
+        print(f"Solve pictures    : {exp:g} s at gain {gain:g} ({source}; Pi-lomar's own exposure is separate)")
         print(f"Settings file     : {s.cfg['_config_file']}")
         ls = st.get("last_solution")
         if ls:
