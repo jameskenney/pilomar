@@ -782,9 +782,14 @@ class PlateSolveService:
                 check_cancel(job)
                 image = cam.grab()
                 reading = fm.measure(image)
-                meter.add(reading)
                 if reading.stars:
                     meter.crop = fm.star_crop(image, max(reading.stars, key=lambda st: st.flux))  # Brightest.
+                try:
+                    meter.frame = fm.frame_preview(image, reading)   # The live view on the Focus tab.
+                except Exception as e:                              # Never let the picture stop the meter.
+                    print(f"Focus meter: live view picture failed: {e}")
+                meter.image = image
+                meter.add(reading)
                 if job:
                     job.message = meter.line().strip()
                 if on_update:

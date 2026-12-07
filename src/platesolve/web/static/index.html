@@ -114,17 +114,29 @@
 
   <main id="view-focus" class="focus-view" hidden>
     <section class="focus-panel" aria-label="Live focus meter">
-      <p class="focus-label">Star width</p>
+      <figure class="focus-live">
+        <div class="focus-live-box">
+          <img id="f-frame" alt="The camera's latest picture, brightened so faint stars show" hidden>
+          <div id="f-mark" class="focus-mark" hidden></div>
+          <p id="f-frame-empty" class="focus-live-empty">The camera's live picture appears here after you press Start.</p>
+        </div>
+        <figcaption class="hint">Live picture, brightened so faint stars show. Measured stars are circled. Tap any star to enlarge it below.</figcaption>
+      </figure>
+      <div class="focus-buttons focus-buttons-top">
+        <button type="button" id="f-start" class="primary">Start</button>
+        <button type="button" id="f-stop">Stop</button>
+      </div>
+      <p class="focus-label">Star width (average of the last 3 pictures)</p>
       <p class="focus-number" aria-live="polite"><span id="f-width">–</span><span class="unit"> px</span></p>
       <p id="f-trend" class="focus-trend">Point at a patch of stars, press Start, then turn the focus ring slowly.</p>
       <div class="focus-bar" aria-hidden="true"><div id="f-fill" class="focus-fill"></div><div id="f-best-mark" class="focus-best-mark" hidden></div></div>
       <p class="focus-best">Best so far <strong id="f-best">–</strong> px <span id="f-best-n" class="hint"></span></p>
       <svg id="f-spark" class="focus-spark" viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="Star width over the last readings: higher is sharper"></svg>
       <div class="focus-row">
-        <figure class="focus-star"><img id="f-star" alt="Close-up of one measured star" hidden><figcaption class="hint">One of the measured stars, enlarged</figcaption></figure>
-        <div class="focus-buttons">
-          <button type="button" id="f-start" class="primary">Start</button>
-          <button type="button" id="f-stop">Stop</button>
+        <figure class="focus-star"><img id="f-star" alt="Close-up of a star" hidden><figcaption id="f-star-cap" class="hint">The brightest measured star, enlarged</figcaption></figure>
+        <div class="focus-zoom-note">
+          <p class="hint">A sharp star is a small, bright point. Out of focus it grows into a larger, fainter disc, sometimes a ring.</p>
+          <button type="button" id="f-zoom-reset" hidden>Back to the brightest star</button>
         </div>
       </div>
       <p id="f-info" class="hint"></p>

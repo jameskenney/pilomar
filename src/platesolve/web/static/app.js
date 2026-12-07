@@ -232,7 +232,8 @@ function renderFocus(f) {
     ? "Pi-lomar's terminal is in use. Go back to its main menu, then press Start."
     : !running && busy ? "Waiting for: " + busy.replace(/^web: /, "") + "." : "";
   if (!f) { $("f-info").textContent = why; return; }
-  $("f-width").textContent = f.width_px === null ? "–" : fmt(f.width_px, 2);
+  const shown = f.smooth_px !== undefined ? f.smooth_px : f.width_px;
+  $("f-width").textContent = shown === null ? "–" : fmt(shown, 2);
   const words = { better: "▼ Getting sharper. Keep going.", worse: "▲ Getting softer. Turn back.",
                   steady: "Holding steady." };
   $("f-trend").textContent = f.width_px === null ? (f.note || "Waiting for stars…")
@@ -254,12 +255,38 @@ function renderFocus(f) {
     const coords = pts.map(([i, v]) => `${(i / n * 300).toFixed(1)},${(6 + (v - lo) / span * 58).toFixed(1)}`);
     svg.innerHTML = `<polyline points="${coords.join(" ")}" />`;
   } else svg.innerHTML = "";
-  const img = $("f-star");
-  if (f.stars > 0) {
-    const src = "/focus-star.jpg?n=" + f.n;
-    if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
-    img.hidden = false;
+  const frame = $("f-frame");
+  if (f.frame) {
+    const src = "/focus-frame.jpg?n=" + f.n;
+    if (frame.dataset.src !== src) { frame.src = src; frame.dataset.src = src; }
+    frame.hidden = false;
+    $("f-frame-empty").hidden = true;
   }
+  showFocusZoom(f.n, f.stars > 0);
+}
+
+// Tap the live picture to enlarge that spot; "Back to the brightest star" returns to the automatic choice.
+let focusZoom = null, focusN = 0, focusHasStar = false;
+function showFocusZoom(n, hasStar) {
+  if (n !== undefined) { focusN = n; focusHasStar = hasStar; }
+  const img = $("f-star"), mark = $("f-mark");
+  let src = null;
+  if (focusZoom) {
+    src = `/focus-zoom.jpg?x=${focusZoom.x.toFixed(4)}&y=${focusZoom.y.toFixed(4)}&n=${focusN}`;
+    mark.style.left = (focusZoom.x * 100).toFixed(2) + "%";
+    mark.style.top = (focusZoom.y * 100).toFixed(2) + "%";
+  } else if (focusHasStar) src = "/focus-star.jpg?n=" + focusN;
+  mark.hidden = !focusZoom;
+  $("f-zoom-reset").hidden = !focusZoom;
+  $("f-star-cap").textContent = focusZoom ? "The spot you tapped, enlarged" : "The brightest measured star, enlarged";
+  if (src && img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+  img.hidden = !src;
+}
+function pickFocusSpot(ev) {
+  const r = ev.currentTarget.getBoundingClientRect();
+  focusZoom = { x: Math.min(Math.max((ev.clientX - r.left) / r.width, 0), 1),
+                y: Math.min(Math.max((ev.clientY - r.top) / r.height, 0), 1) };
+  showFocusZoom();
 }
 
 let timer = null;
@@ -379,6 +406,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("stop").onclick = () => post("stop");
   $("f-start").onclick = () => post("focus");
   $("f-stop").onclick = () => post("stop");
+  $("f-frame").onclick = pickFocusSpot;
+  $("f-zoom-reset").onclick = () => { focusZoom = null; showFocusZoom(); };
 
   $("lb-prev").onclick = () => openLightbox(lbIndex - 1);
   $("lb-next").onclick = () => openLightbox(lbIndex + 1);

@@ -171,7 +171,14 @@ html.night .stop { color: var(--sky); }
 .credits { color: var(--ink-2); font-size: .78rem; text-align: center; padding: 1rem 1.25rem; max-width: 60ch; margin: 0 auto; }
 
 /* ---- live focus meter ---- */
-.focus-view { padding: 1.25rem; max-width: 640px; margin: 0 auto; }
+.focus-view { padding: 1.25rem; max-width: 900px; margin: 0 auto; }
+.focus-live { margin: 0; display: grid; gap: .4rem; }
+.focus-live-box { position: relative; background: #000; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; min-height: 8rem; display: grid; place-items: center; }
+.focus-live-box img { width: 100%; height: auto; display: block; cursor: crosshair; }
+.focus-live-empty { color: var(--ink-2); padding: 2rem 1rem; text-align: center; }
+.focus-mark { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 2px solid var(--brass); border-radius: 50%; pointer-events: none; }
+.focus-buttons-top { grid-template-columns: 1fr 1fr; }
+.focus-zoom-note { flex: 1; min-width: 12rem; display: grid; gap: .6rem; align-content: start; }
 .focus-panel { display: grid; gap: .9rem; }
 .focus-label { color: var(--ink-2); font-size: .9rem; }
 .focus-number { font-size: clamp(4.5rem, 22vw, 7.5rem); font-weight: 700; line-height: 1; letter-spacing: -.03em; }
