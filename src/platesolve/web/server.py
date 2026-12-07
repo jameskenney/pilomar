@@ -241,6 +241,25 @@ class _Handler(BaseHTTPRequestHandler):
                 if meter is None or not meter.crop:
                     return self._error(404, "no star measured yet")
                 return self._send(200, meter.crop, "image/jpeg", "no-store")
+            if path == "/focus-frame.jpg":
+                meter = s.focus_meter
+                if meter is None or not meter.frame:
+                    return self._error(404, "no picture yet")
+                return self._send(200, meter.frame, "image/jpeg", "no-store")
+            if path == "/focus-zoom.jpg":
+                # Any spot of the latest focus picture, enlarged: x and y are fractions of its width and height.
+                meter = s.focus_meter
+                image = None if meter is None else meter.image
+                if image is None:
+                    return self._error(404, "no picture yet")
+                try:
+                    fx = min(max(float(q.get("x", ["0.5"])[0]), 0.0), 1.0)
+                    fy = min(max(float(q.get("y", ["0.5"])[0]), 0.0), 1.0)
+                except ValueError:
+                    return self._error(400, "x and y must be numbers")
+                from .. import focus as fm
+                h, w = image.shape[:2]
+                return self._send(200, fm.crop_at(image, fx * w, fy * h, 64, 4), "image/jpeg", "no-store")
             if path == "/solution-picture":
                 ls = s.last_solution or {}
                 p = Path(ls.get("annotated") or ls.get("image") or "")

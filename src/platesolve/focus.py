@@ -145,10 +145,15 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
 
 def star_crop(image: np.ndarray, star: StarWidth, size: int = 48, scale: int = 5) -> bytes:
     """A blown-up JPEG of one star, stretched so its shape is easy to see on a phone."""
+    return crop_at(image, star.x, star.y, size, scale)
+
+
+def crop_at(image: np.ndarray, x: float, y: float, size: int = 48, scale: int = 5) -> bytes:
+    """A blown-up, stretched JPEG of the square around (x, y) in picture pixels."""
     gray = _gray(image)
     h, w = gray.shape
     half = size // 2
-    x0, y0 = int(round(star.x)) - half, int(round(star.y)) - half
+    x0, y0 = int(round(x)) - half, int(round(y)) - half
     crop = np.zeros((size, size), np.float32)
     sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x0 + size), min(h, y0 + size)
     crop[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = gray[sy0:sy1, sx0:sx1]
@@ -156,6 +161,33 @@ def star_crop(image: np.ndarray, star: StarWidth, size: int = 48, scale: int = 5
     img = np.clip((crop - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.5 * 255
     img = cv2.resize(img.astype(np.uint8), (size * scale, size * scale), interpolation=cv2.INTER_NEAREST)
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return buf.tobytes() if ok else b""
+
+
+def frame_preview(image: np.ndarray, reading: "Reading | None" = None, factor: int = 3) -> bytes:
+    """The whole picture as a JPEG for the page: shrunk, stretched so faint stars show, measured stars circled.
+
+    Shrinking keeps the brightest pixel of each factor x factor block rather than averaging, so a sharp star
+    stays a bright point instead of fading away; out of focus it shows as a bigger, fainter disc.
+    """
+    gray = _gray(image)
+    if reading is not None and reading.noise > 0:
+        bg, noise = reading.background, reading.noise
+    else:
+        bg, noise = _sky(gray)
+    gray = cv2.medianBlur(gray, 3)              # Hot pixels and single-pixel noise out; stars stay.
+    h, w = gray.shape
+    h2, w2 = h - h % factor, w - w % factor
+    small = gray[:h2, :w2].reshape(h2 // factor, factor, w2 // factor, factor).max(axis=(1, 3))
+    lo = bg + 2.0 * noise                       # Just above the sky, so the background goes dark.
+    hi = max(float(np.percentile(small, 99.95)), lo + 10 * noise)
+    img = (np.clip((small - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.5 * 255).astype(np.uint8)
+    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if reading is not None:
+        for st in reading.stars:
+            r = max(8, int(st.length_px / factor) + 6)
+            cv2.circle(img, (int(st.x / factor), int(st.y / factor)), r, (80, 200, 80), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
     return buf.tobytes() if ok else b""
 
 
@@ -184,6 +216,8 @@ class FocusMeter:
         self.latest: Reading | None = None
         self.started = time.time()
         self.crop: bytes = b""
+        self.frame: bytes = b""          # The whole picture, for the page's live view.
+        self.image: np.ndarray | None = None   # The latest picture itself, for enlarging any spot on request.
 
     def add(self, r: Reading) -> dict:
         self.latest = r
@@ -212,11 +246,21 @@ class FocusMeter:
             return "worse"
         return "steady"
 
+    def smooth(self) -> float | None:
+        """Median of the last 3 readings: steadier to read than single pictures (seeing and noise vary)."""
+        vals = [v for v in self.readings[-3:] if v is not None]
+        if not vals or self.readings[-1] is None:
+            return None
+        return float(np.median(vals))
+
     def state(self) -> dict:
         r = self.latest
         return {
             "n": len(self.readings),
             "width_px": None if r is None else r.width_px,
+            "smooth_px": self.smooth(),
+            "frame": bool(self.frame),
+            "image_size": None if self.image is None else [int(self.image.shape[1]), int(self.image.shape[0])],
             "stars": 0 if r is None else len(r.stars),
             "best_px": self.best,
             "best_n": self.best_n,

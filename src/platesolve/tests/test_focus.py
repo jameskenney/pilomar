@@ -86,6 +86,25 @@ class MeasureTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"\xff\xd8"))
 
 
+    def test_live_picture_keeps_sharp_stars_visible(self):
+        import cv2
+        img = field(1.2, size=(600, 900))
+        r = fm.measure(img)
+        data = fm.frame_preview(img, r)
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+        small = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(small.shape[:2], (200, 300))        # A third of the size.
+        # Shrinking keeps each star's brightest pixel, so stars stay bright points on a dark sky.
+        self.assertGreater(int(small.max()), 200)
+        self.assertLess(float(np.median(small)), 40)
+        self.assertTrue(fm.frame_preview(img).startswith(b"\xff\xd8"))   # Works without a reading too.
+
+    def test_crop_at_any_spot(self):
+        img = field(2.0)
+        for x, y in ((0, 0), (400, 300), (799, 599)):        # Corners are padded, not an error.
+            self.assertTrue(fm.crop_at(img, x, y, 64, 4).startswith(b"\xff\xd8"))
+
+
 class MeterTest(unittest.TestCase):
     def reading(self, w):
         return fm.Reading(w, [fm.StarWidth(0, 0, w or 0, w or 0, 1, 1)] if w else [])
@@ -108,6 +127,15 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(fm.bar(15.0), "░" * 20)
         m.add(self.reading(None))
         self.assertIn("no", m.line() + "no")  # A reading with no stars prints its note, no crash.
+
+    def test_shown_width_is_the_median_of_three(self):
+        m = fm.FocusMeter("test")
+        self.assertIsNone(m.state()["smooth_px"])
+        for w in (4.0, 9.0, 4.2):           # One wild picture doesn't jump the number.
+            st = m.add(self.reading(w))
+        self.assertAlmostEqual(st["smooth_px"], 4.2)
+        st = m.add(self.reading(None))
+        self.assertIsNone(st["smooth_px"])  # No stars in the latest picture: say so rather than show old news.
 
 
 class FakeStream:
@@ -183,6 +211,13 @@ class WebFocusTest(WebTest):
             code, headers, data = self.get("/focus-star.jpg")
             self.assertEqual(code, 200)
             self.assertEqual(headers["Content-Type"], "image/jpeg")
+            self.assertTrue(st["focus"]["frame"])
+            code, headers, data = self.get("/focus-frame.jpg")
+            self.assertEqual((code, headers["Content-Type"]), (200, "image/jpeg"))
+            self.assertTrue(data.startswith(b"\xff\xd8"))
+            code, headers, data = self.get("/focus-zoom.jpg?x=0.25&y=0.75")
+            self.assertEqual((code, headers["Content-Type"]), (200, "image/jpeg"))
+            self.assertEqual(self.get("/focus-zoom.jpg?x=left&y=1")[0], 400)
             self.assertEqual(self.post("stop")[0], 200)
             self.assertTrue(self.service.jobs.wait(10))
         self.assertTrue(cam.closed)
@@ -190,6 +225,8 @@ class WebFocusTest(WebTest):
         self.assertFalse(st["focus"]["running"])
         code, _, page = self.get("/")
         self.assertIn(b'id="view-focus"', page)
+        self.assertIn(b'id="f-frame"', page)
+        self.assertEqual(self.get("/focus-frame.jpg")[0], 200)   # The last picture stays after Stop.
 
 
 def load_tests(loader, tests, pattern):
