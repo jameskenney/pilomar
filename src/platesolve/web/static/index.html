@@ -140,10 +140,10 @@
       <form id="session-form" class="session-form" autocomplete="off">
         <label>Exposure<span class="field"><input id="s-exposure" type="number" min="0.001" step="any" inputmode="decimal"><span class="unit">s</span></span></label>
         <label>Light frames<span class="field"><input id="s-batch" type="number" min="1" step="1" inputmode="numeric"></span></label>
-        <label>Calibration frames<span class="field"><input id="s-control" type="number" min="1" step="1" inputmode="numeric"></span></label>
+        <label>Dark frames<span class="field"><input id="s-control" type="number" min="1" step="1" inputmode="numeric"></span></label>
         <button type="submit">Apply</button>
       </form>
-      <p class="hint">Calibration frames: how many darks, flats or bias frames each set below takes. Changing the exposure starts a new session folder, so Pi-lomar may ask whether the current session is complete.</p>
+      <p class="hint">Dark frames: how many darks each Darks set takes (Flats, Bias and Dark flats use the same number). Changing the exposure starts a new session folder, so Pi-lomar may ask whether the current session is complete.</p>
     </section>
 
     <section class="card" aria-labelledby="cal-h">
