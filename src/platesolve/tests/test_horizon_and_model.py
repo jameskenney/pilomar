@@ -71,18 +71,28 @@ class CentringRulesTest(Base):
         self.g["Parameters"].LensLength = 50.0
         self.service._sync_from_pilomar()
         tol50 = self.service.cfg["centering"]["tolerance_deg"]
-        self.assertLess(tol50, 0.045)
-        self.assertGreaterEqual(tol50, 0.02)
+        self.assertAlmostEqual(tol50, 0.05)   # Floor: 0.032 was finer than the gear slack varies (7 Dec).
 
     def test_swinging_errors_are_close_enough(self):
         from types import SimpleNamespace as NS
         it = lambda az, alt: NS(error={"d_az_deg": az, "d_alt_deg": alt})
         swing = NS(iterations=[it(0.4, 0.05), it(-0.2, 0.04), it(0.15, 0.03)], final_error=0.12)
         self.assertTrue(self.service._close_enough(swing))
-        steady = NS(iterations=[it(0.4, 0.05), it(0.3, 0.04), it(0.2, 0.03)], final_error=0.15)
+        tol = self.service.cfg["centering"]["tolerance_deg"]
+        steady = NS(iterations=[it(0.4, 0.05), it(0.3, 0.04), it(0.25, 0.03)], final_error=2.5 * tol)
         self.assertFalse(self.service._close_enough(steady))
+        near = NS(iterations=[it(0.4, 0.05), it(0.3, 0.04), it(0.2, 0.03)], final_error=1.8 * tol)
+        self.assertTrue(self.service._close_enough(near))      # Within 2x tolerance after 3+ pictures.
         far = NS(iterations=[it(0.9, 0), it(-0.8, 0), it(0.7, 0)], final_error=0.7)
         self.assertFalse(self.service._close_enough(far))
+
+    def test_set_level_forgets_recorded_nudges(self):
+        _, state = self.service._model()
+        state.tune_az, state.tune_alt = 1.2, -10.0
+        state.save()
+        self.service.set_level()
+        _, again = self.service._model()
+        self.assertEqual((again.tune_az, again.tune_alt), (0.0, 0.0))
 
     def test_alignment_gets_two_high_targets_when_it_can(self):
         from platesolve.engine import astro

@@ -129,8 +129,17 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
         s.x += x0
         s.y += y0
         stars.append(s)
-        if len(stars) >= max_stars:
+        if len(stars) >= max_stars * 3:
             break
+    # Stars in one picture all have about the same width; a patch of nebula (M42, M45's dust) is much
+    # wider and its 'width' changes from picture to picture. Keep the stars close to the narrow end,
+    # so nebula patches don't make the reading jump (7 Dec, M42: 2-3 px with jumps to 23 px).
+    if len(stars) >= 4:
+        q = float(np.percentile([s.width_px for s in stars], 25))
+        compact = [s for s in stars if s.width_px <= 1.6 * q + 0.5]
+        if len(compact) >= 3:
+            stars = compact
+    stars = stars[:max_stars]
     if len(stars) < 3:
         if skipped and not stars:
             note = "no unsaturated stars: lower the gain or exposure"
@@ -295,7 +304,8 @@ class StreamCamera:
         os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:3")
         from picamera2 import Picamera2  # Only on the Pi; the import error sends us to the fallback.
         try:
-            Picamera2.set_logging(Picamera2.ERROR)
+            import logging
+            Picamera2.set_logging(logging.ERROR)   # Picamera2.ERROR is deprecated and prints a warning.
         except Exception:
             pass
         self.cam = Picamera2()

@@ -99,6 +99,17 @@ class MeasureTest(unittest.TestCase):
         self.assertLess(float(np.median(small)), 40)
         self.assertTrue(fm.frame_preview(img).startswith(b"\xff\xd8"))   # Works without a reading too.
 
+    def test_fuzzy_patches_are_not_measured_as_stars(self):
+        img = field(1.5, n=30).astype(np.float32)
+        ys, xs = np.mgrid[0:600, 0:800]
+        for cx, cy in ((150, 150), (400, 150), (650, 150), (150, 450), (400, 450), (650, 450)):
+            # Six nebula-like patches, much wider than stars and larger, so they'd be picked first.
+            img += 120 * np.exp(-((xs - cx) ** 2 + (ys - cy) ** 2) / (2 * 9.0 ** 2))[..., None]
+        img = np.clip(img, 0, 255).astype(np.uint8)
+        r = fm.measure(img)
+        self.assertLess(r.width_px, 6.0)                 # Stars of sigma 1.5: about 3.5 px wide.
+        self.assertTrue(all(s.width_px < 10 for s in r.stars))
+
     def test_crop_at_any_spot(self):
         img = field(2.0)
         for x, y in ((0, 0), (400, 300), (799, 599)):        # Corners are padded, not an error.
