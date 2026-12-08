@@ -326,9 +326,12 @@ function renderObserve(st) {
   const webObs = !!(job && job.state === "running" && job.name === "Observation");
   const ses = st.session || {};
   const n = lightCount(st.session_images);
+  const otherJob = job && job.state === "running" && job.name !== "Observation" ? job : null;
   $("obs-progress").textContent = running
     ? `${n}${ses.batch_size ? " of " + ses.batch_size : ""} light frames` + (ses.exposure_s ? ` · ${ses.exposure_s} s each` : "")
-    : webObs ? "Starting…" : "Not running";
+    : webObs ? "Starting…"
+    : otherJob ? (otherJob.progress || "Working: " + otherJob.name + "…")
+    : "Ready to begin";
   $("obs-start").disabled = busyNow || running;
   $("obs-stop").disabled = !running && !webObs;
   $("obs-keys-2").hidden = !running;
