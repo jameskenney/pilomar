@@ -190,11 +190,14 @@ function render(st) {
   $("obs-keys").hidden = !st.observation_running;
   $("auto-centre").checked = !!st.auto_centre;
 
+  $("stop").disabled = !busy && !st.observation_running && !(st.job && st.job.state === "running")
+    && !(st.focus && st.focus.running);
   const job = st.job;
   if (job) {
     $("job-title").textContent = job.name + (job.state === "running" ? "…" : "");
     const m = $("job-message");
-    m.textContent = job.state === "running" ? "Running since " + job.started.slice(11, 19) + " UTC" : job.message;
+    m.textContent = job.state === "running"
+      ? (job.progress || "Running since " + job.started.slice(11, 19) + " UTC") : job.message;
     m.className = "job-message " + job.state;
     const log = $("job-log");
     const lines = job.log.slice().reverse();
@@ -515,7 +518,8 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   const confirmFirst = { align: "Start the startup alignment? It visits about 6 targets (10–25 minutes).",
                          backlash: "Measure gear slack now? The telescope should point 30–60° up.",
-                         home: "Move both motors to the home position?" };
+                         home: "Move both motors to the home position?",
+                         "set-level": "Is the camera now level and facing south (or exactly where Pi-lomar thinks it points)? This forgets the nudges made so far." };
   document.querySelectorAll("[data-action]").forEach((b) => {
     b.onclick = () => {
       const a = b.dataset.action;

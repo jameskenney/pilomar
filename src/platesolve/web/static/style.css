@@ -167,6 +167,7 @@ dialog::backdrop { background: rgb(0 0 0 / .7); }
 .toast.bad { color: var(--stop); }
 .stop { background: var(--stop); border-color: var(--stop); color: #fff; font-weight: 700; padding: .75rem 2rem; text-align: center; }
 html.night .stop { color: var(--sky); }
+.stop:disabled { opacity: .35; cursor: default; }
 
 .credits { color: var(--ink-2); font-size: .78rem; text-align: center; padding: 1rem 1.25rem; max-width: 60ch; margin: 0 auto; }
 

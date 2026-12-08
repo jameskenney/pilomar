@@ -103,8 +103,38 @@ class Job:
         self.prompt: str | None = None   # A question from Pi-lomar waiting for an answer on the page.
         self.console = None              # remote_io.Console while a Pi-lomar function runs in this job.
 
+    _SET = re.compile(r"CaptureSetFull: (\d+) of (\d+)")
+    _ALIGN = re.compile(r"^\S+ \[(\d+)/(\d+)\] (.*)")
+    _PICTURE = re.compile(r"^\S+ \[(\d+)\] Capturing")
+
+    def progress(self) -> str:
+        """One plain line saying what the job is doing now, read from its own output."""
+        if self.state != "running":
+            return ""
+        lines = list(self.log)
+        name = self.name.lower()
+        for line in reversed(lines[-80:]):
+            m = self._SET.search(line)
+            if m:
+                kind = ("dark frames" if "dark flat" not in name and "dark" in name else
+                        "dark flat frames" if "dark flat" in name else
+                        "flat frames" if "flat" in name else "bias frames" if "bias" in name else "frames")
+                cap = " · keep the lens cap on" if kind in ("dark frames", "bias frames", "dark flat frames") else ""
+                return f"Taking {kind}: {m.group(1)} of {m.group(2)}{cap}"
+            m = self._ALIGN.search(line)
+            if m:
+                solved = sum("Solved by" in l for l in lines)
+                failed = sum("solve failed" in l for l in lines)
+                return (f"Alignment: spot {m.group(1)} of {m.group(2)} ({m.group(3).strip()}) · "
+                        f"{solved} solved, {failed} failed so far")
+            m = self._PICTURE.search(line)
+            if m:
+                return f"Centring: picture {m.group(1)}, solving…"
+        return ""
+
     def to_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "state": self.state, "message": self.message,
+                "progress": self.progress(),
                 "result": self.result, "started": self.started.isoformat(timespec="seconds"),
                 "finished": self.finished.isoformat(timespec="seconds") if self.finished else None,
                 "log": list(self.log)[-200:], "prompt": self.prompt}
@@ -225,8 +255,11 @@ class JobRunner:
             job.state, job.message = "cancelled", "Stopped by you"
         except Exception as e:  # Report, never crash Pi-lomar.
             job.state, job.message = "failed", str(e) or e.__class__.__name__
-            for line in traceback.format_exc().splitlines()[-6:]:
-                self._log(job, line)
+            if isinstance(e, (RuntimeError, ValueError, TimeoutError)):
+                self._log(job, "✘ " + job.message)          # An expected failure: plain words only.
+            else:
+                for line in traceback.format_exc().splitlines()[-6:]:
+                    self._log(job, line)
         finally:
             if buf[0]:
                 self._log(job, buf[0])

@@ -52,7 +52,7 @@
                  maxlength="80" spellcheck="false" autocapitalize="off">
           <button type="submit" class="primary">GOTO</button>
         </div>
-        <label class="check"><input type="checkbox" id="goto-centre" checked> Center with plate solve after the GOTO</label>
+        <label class="check"><input type="checkbox" id="goto-centre" checked> Centre with plate solve after the GOTO</label>
       </form>
 
       <div class="actions">
@@ -83,6 +83,8 @@
           <p class="hint">Point 30–60° up first. About 2 minutes.</p>
           <label class="check"><input type="checkbox" id="auto-centre"> Centre automatically after the terminal's GOTO target</label>
           <button type="button" data-action="home">Home motors</button>
+          <button type="button" data-action="set-level">Set this as level</button>
+          <p class="hint">After Home motors, nudge the camera until it is level and facing south, then press this so later GOTOs don't undo the nudges. Run the Startup alignment afterwards.</p>
           <div id="gps-box" hidden>
             <p id="gps-line" class="hint"></p>
             <button type="button" data-action="gps-use">Use GPS as home location</button>

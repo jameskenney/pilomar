@@ -109,6 +109,7 @@ class WebServer:
             "nudge": ("Nudge", lambda b: ("job", s.nudge, {"d_az_deg": float(b.get("d_az", 0)),
                                                         "d_alt_deg": float(b.get("d_alt", 0))}), True),
             "home": ("Home motors", lambda b: ("job", s.home, {}), True),
+            "set-level": ("Set this as level", lambda b: ("job", s.set_level, {}), True),
             "auto-centre": (None, lambda b: {"auto_centre": s.set_auto_centre(bool(b.get("on")))}, True),
             "gps-use": (None, lambda b: s.use_gps_location(), True),
         }

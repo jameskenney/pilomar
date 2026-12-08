@@ -84,7 +84,9 @@ class PlateSolveService:
         if "tolerance_deg" not in self._user_cfg().get("centering", {}):
             try:
                 tol = expected_fov_width(self.cfg) * 0.0044
-                self.cfg["centering"]["tolerance_deg"] = round(min(0.2, max(0.02, tol)), 3)
+                # At least 0.05 degree: on the 50mm, 0.032 was smaller than the gear slack varies, so the
+                # last corrections overshot back and forth (M42, 7 Dec: 0.059 after 6 pictures).
+                self.cfg["centering"]["tolerance_deg"] = round(min(0.2, max(0.05, tol)), 3)
             except Exception as e:
                 self.adapter.log("platesolve: tolerance not scaled to the field:", e, level="warning")
 
@@ -333,6 +335,8 @@ class PlateSolveService:
         errs = [it.error for it in res.iterations if it.error]
         if len(errs) < 3 or res.final_error is None or res.final_error > self.SWING_ACCEPT_DEG:
             return False
+        if res.final_error <= 2 * float(self.cfg["centering"]["tolerance_deg"]):
+            return True     # Within twice the tolerance after several pictures: on target for any photo.
         for key in ("d_az_deg", "d_alt_deg"):
             signs = [(e[key] > 0) - (e[key] < 0) for e in errs[-3:]]
             if 0 not in signs and signs[0] != signs[1] and signs[1] != signs[2]:
@@ -673,6 +677,21 @@ class PlateSolveService:
         if not tune(mount, corr, state, self.cfg):
             raise Cancelled()
         return {"az_steps": corr.az_steps, "alt_steps": corr.alt_steps}
+
+    def set_level(self, job=None) -> dict:
+        """'The camera now points where Pi-lomar thinks': forget the Nudges recorded so far.
+
+        Nudges (Tune) move the camera without changing Pi-lomar's position, and are remembered so later
+        GOTOs allow for them. That's right for centring, but wrong after levelling the camera at home with
+        Nudge: the next GOTO 'undid' the levelling (6 Dec: 10 degrees too high, the solve failed). Use this
+        at home, after nudging the camera level and facing south; then run the Startup alignment.
+        """
+        _, state = self._model()
+        print(f"Forgetting recorded nudges: azimuth {state.tune_az:+.3f}°, altitude {state.tune_alt:+.3f}°.")
+        state.tune_az = state.tune_alt = 0.0
+        state.save()
+        print("The camera's current aim is now Pi-lomar's position. Run the Startup alignment next.")
+        return {"tune_az": 0.0, "tune_alt": 0.0}
 
     def home(self, job=None) -> dict:
         print("Homing all motors...")
