@@ -57,6 +57,12 @@ class PlateSolveService:
         self._target: Target | None = None   # J2000 target chosen through plate solving.
         self.make_solver = make_solver        # Replaceable in tests.
         self._sync_from_pilomar()
+        from .tracking import ModelTracking
+        tr = self.cfg["pilomar"].get("tracking", {})
+        # Pointing model applied while Pi-lomar tracks (tracking.py). Off unless pilomar.tracking.apply_model.
+        self.tracking = ModelTracking(enabled=lambda: bool(self.cfg["pilomar"].get("tracking", {}).get("apply_model")),
+                                      load_model=lambda: self._model()[0], log=adapter.log,
+                                      max_deg=float(tr.get("max_change_deg", 1.0)))
 
     # ------------------------------------------------------------------ setup
 
@@ -730,6 +736,11 @@ class PlateSolveService:
         settings.save_user_value(self.cfg, "pilomar.auto_centre_after_goto", bool(on))
         return bool(on)
 
+    def set_model_tracking(self, on: bool) -> bool:
+        """Takes effect at the next observation start (tracking.py)."""
+        settings.save_user_value(self.cfg, "pilomar.tracking.apply_model", bool(on))
+        return bool(on)
+
     def start_web(self):
         from .web.server import WebServer
         if self.web is None:
@@ -893,6 +904,8 @@ class PlateSolveService:
                "busy": self.gate.owner, "observation_running": a.observation_running(),
                "camera_enabled": a.camera_enabled(), "restart_required": a.require_restart(),
                "auto_centre": bool(self.cfg["pilomar"].get("auto_centre_after_goto")),
+               "model_tracking": dict(self.tracking.status(),
+                                      enabled=bool(self.cfg["pilomar"].get("tracking", {}).get("apply_model"))),
                "pin_required": bool(self.cfg["web"].get("control_pin"))}
         try:
             out["az_deg"], out["alt_deg"] = [round(v, 3) for v in a.position()]

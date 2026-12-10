@@ -7507,6 +7507,7 @@ class motorcontrol(attributemaster):
             Returns ------------------------------------------
             n/a
         """
+        if PlateSolveHooks: targetobj = PlateSolveHooks.tracking_target(targetobj) # Plate solving: pointing model while tracking (off unless switched on).
         line = 'trajectory '
         nowutc = NowUTC()
         segmentsize = self.TrajectorySegmentSize # How long does a trajectory segment last? (seconds)
@@ -17250,6 +17251,7 @@ def ObservationRun(batchmode=False):
     if ObsSession.Target.IsFixedPoint(): # Fixed point observations don't move the telescope, so no trajectory is needed.
         ObsSession.SetMotorControlMode('direct') # We assume direct control of the telescope.
     else:
+        if PlateSolveHooks: PlateSolveHooks.tracking_started() # Plate solving: model tracking starts a new run before the first segment (off unless switched on).
         ObsSession.SetMotorControlMode('trajectory') # We need to pass trajectory information to the motorcontroller so that it can track the object itself.
     line = ('Start observation ' + str(NowUTC()).split('.')[0] + ' UTC -----------------')[:70] # Mark the start of a new observation in some of the status windows.
     MctlTxWindow.Print(line)

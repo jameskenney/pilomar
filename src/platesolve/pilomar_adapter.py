@@ -1,6 +1,6 @@
 """The only code that knows Pi-lomar's internals.
 
-pilomar.py has four hooks, 11 lines in all (search pilomar.py for PlateSolveHooks):
+pilomar.py has six hooks, 13 lines in all (search pilomar.py for PlateSolveHooks):
 
     try:                                                   # just before MainMenu is created:
         import platesolve.pilomar_adapter as PlateSolveHooks
@@ -9,6 +9,8 @@ pilomar.py has four hooks, 11 lines in all (search pilomar.py for PlateSolveHook
     PlateSolveHooks.attach(MainMenu)                       # just after MainMenu is created
     keypress = PlateSolveHooks.remote_keypress(keypress)   # in ObservationRun()'s keyboard check
     PlateSolveHooks.shutdown()                             # before Pi-lomar's own '# Cleanup.'
+    PlateSolveHooks.tracking_started()                     # ObservationRun(), just before SetMotorControlMode('trajectory')
+    targetobj = PlateSolveHooks.tracking_target(targetobj) # top of motorcontrol.ExtendTrajectory()
 
 install() receives pilomar.py's globals() and keeps them in PilomarAdapter.g.
 Everything else in the platesolve folder talks to Pi-lomar through the
@@ -513,6 +515,26 @@ def remote_keypress(keypress: str) -> str:
         return _service.adapter.remote_keys.popleft()
     except IndexError:
         return keypress
+
+
+def tracking_started() -> None:
+    """ObservationRun() is about to switch Pi-lomar to trajectory mode (hook just before SetMotorControlMode('trajectory'))."""
+    if _service is not None:
+        try:
+            _service.tracking.start()
+        except Exception as e:
+            _service.adapter.log("platesolve: tracking_started:", e, level="warning")
+
+
+def tracking_target(targetobj):
+    """motorcontrol.ExtendTrajectory() asks for angles through this: Pi-lomar's target, or the same target
+    moved by the pointing model when Plate solve tools -> Settings -> Model while tracking is on."""
+    if _service is None:
+        return targetobj
+    try:
+        return _service.tracking.target(targetobj)
+    except Exception:
+        return targetobj
 
 
 def shutdown() -> None:

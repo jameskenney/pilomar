@@ -42,6 +42,10 @@ PILOMAR_DEFAULTS: dict = {
         "focus": {"exposure_s": None, "gain": 16.0, "stream": True, "max_minutes": 30},
         # Wait this long for a Tune move to be acknowledged by the microcontroller.
         "tune_timeout_s": 120,
+        # Apply the startup-alignment model while Pi-lomar tracks (tracking.py): removes the slow drift
+        # caused by the tilted base. Off by default. Takes effect when the next observation starts.
+        # max_change_deg: the most it may move either axis away from Pi-lomar's own angles in one observation.
+        "tracking": {"apply_model": False, "max_change_deg": 1.0},
     },
     "web": {
         # Off until switched on from Plate solve tools (or here).

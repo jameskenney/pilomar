@@ -122,6 +122,13 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print("Auto-centre after GOTO is now " + ("ON: main menu 'GOTO target' will centre "
                                                   "with a picture afterwards." if on else "OFF."))
 
+    def toggle_model_tracking():
+        # Settings and status -> m. Saved in data/platesolve/config.json; read when an observation starts.
+        on = not bool(s.cfg["pilomar"].get("tracking", {}).get("apply_model"))
+        s.set_model_tracking(on)
+        print("Model while tracking is now " + ("ON: from the next observation, Pi-lomar's tracking is corrected "
+                                                "for the base tilt found by Startup alignment." if on else "OFF."))
+
     def web():
         # Option 6. The web page runs in its own thread inside Pi-lomar, and stops when Pi-lomar exits.
         if s.web and s.web.running():
@@ -164,6 +171,10 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print("Pointing model    : " + (f"{m['rms_after_deg']:.2f}° rms, fitted {m['fitted_at'][:16]}"
                                        if m else "none yet (run alignment)"))
         print(f"Auto-centre       : {'on' if st['auto_centre'] else 'off'}")
+        mt = st.get("model_tracking") or {}
+        print(f"Model tracking    : {'on' if mt.get('enabled') else 'off'}"
+              + (f" (running: change {mt['change_az_deg']:+.3f}° az, {mt['change_alt_deg']:+.3f}° alt)"
+                 if mt.get("active") else ""))
         print(f"Web page          : {s.web.url() if s.web and s.web.running() else 'off'}")
         print(f"Horizon mask      : {s.horizon().describe()}")
         from .settings import solve_exposure
@@ -208,10 +219,13 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         # Option 8. Status, then the switches that are rarely changed (kept out of the main list).
         status()
         print()
-        print("a  Auto-centre after GOTO on/off    g  GPS location (optional)    Enter  back")
+        print("a  Auto-centre after GOTO on/off    m  Model while tracking on/off")
+        print("g  GPS location (optional)          Enter  back")
         choice = _ask("Choose: ").lower()
         if choice == "a":
             toggle_auto()
+        elif choice == "m":
+            toggle_model_tracking()
         elif choice == "g":
             gps()
 
