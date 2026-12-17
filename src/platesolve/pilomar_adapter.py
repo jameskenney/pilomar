@@ -1,6 +1,6 @@
 """The only code that knows Pi-lomar's internals.
 
-pilomar.py has six hooks, 13 lines in all (search pilomar.py for PlateSolveHooks):
+pilomar.py has eight hooks, 15 lines in all (search pilomar.py for PlateSolveHooks):
 
     try:                                                   # just before MainMenu is created:
         import platesolve.pilomar_adapter as PlateSolveHooks
@@ -11,6 +11,8 @@ pilomar.py has six hooks, 13 lines in all (search pilomar.py for PlateSolveHooks
     PlateSolveHooks.shutdown()                             # before Pi-lomar's own '# Cleanup.'
     PlateSolveHooks.tracking_started()                     # ObservationRun(), just before SetMotorControlMode('trajectory')
     targetobj = PlateSolveHooks.tracking_target(targetobj) # top of motorcontrol.ExtendTrajectory()
+    PlateSolveHooks.light_frame_done()                     # CameraHandler, after each light frame is saved
+    PlateSolveHooks.tracking_stopped()                     # ObservationRun(), after SetMotorControlMode('idle')
 
 install() receives pilomar.py's globals() and keeps them in PilomarAdapter.g.
 Everything else in the platesolve folder talks to Pi-lomar through the
@@ -306,6 +308,33 @@ class PilomarAdapter:
             raise RuntimeError("Pi-lomar needs a restart before the motors can move (parameters changed)")
         self._g("HomePosition")()
 
+    def session_folder(self) -> str | None:
+        """FolderHandler.GetPath('session'): the current session's folder (light/, dark/... are inside it)."""
+        try:
+            return str(self._g("FolderHandler").GetPath("session"))
+        except Exception:
+            return None
+
+    def last_light(self) -> tuple[str | None, datetime]:
+        """The light frame CameraInUse.TakePhoto() just saved (Lastjpg), and UTC at mid-exposure."""
+        cam = self._g("CameraInUse")
+        jpg = getattr(cam, "Lastjpg", None)
+        exposure = float(getattr(cam, "ExposureSeconds", 0.0) or 0.0)
+        start = getattr(cam, "CaptureStart", None)
+        if isinstance(start, datetime):
+            when = (start if start.tzinfo else start.replace(tzinfo=timezone.utc)) + timedelta(seconds=exposure / 2)
+        else:
+            when = datetime.now(timezone.utc) - timedelta(seconds=exposure / 2)
+        return jpg, when
+
+    def set_pilomar_drift_tracking(self, on: bool) -> bool:
+        """Parameters.UseTracking, the switch the 't' key toggles during an observation. Returns the old value."""
+        p = self._g("Parameters")
+        old = bool(getattr(p, "UseTracking", False))
+        p.UseTracking = bool(on)
+        self.log("platesolve: Pi-lomar drift tracking", "on" if on else "paused")
+        return old
+
     def observation_running(self) -> bool:
         """Pi-lomar creates ObservationRunningFile while Begin observation runs, and removes it afterwards."""
         try:
@@ -524,6 +553,30 @@ def tracking_started() -> None:
             _service.tracking.start()
         except Exception as e:
             _service.adapter.log("platesolve: tracking_started:", e, level="warning")
+        try:
+            _service.guider.start()
+        except Exception as e:
+            _service.adapter.log("platesolve: guiding start:", e, level="warning")
+
+
+def light_frame_done() -> None:
+    """Pi-lomar's camera thread has just saved a light frame. Plate-solve guiding (guiding.py) may solve a copy
+    in the background, or make its Tune now, before the next frame starts. Returns at once when guiding is off."""
+    if _service is not None:
+        try:
+            _service.guider.frame_done()
+        except Exception as e:
+            _service.adapter.log("platesolve: light_frame_done:", e, level="warning")
+
+
+def tracking_stopped() -> None:
+    """ObservationRun() has stopped the motors and gone back to 'idle': guiding ends, Pi-lomar's drift tracker
+    setting is put back."""
+    if _service is not None:
+        try:
+            _service.guider.finish()
+        except Exception as e:
+            _service.adapter.log("platesolve: tracking_stopped:", e, level="warning")
 
 
 def tracking_target(targetobj):

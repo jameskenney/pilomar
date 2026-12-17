@@ -111,6 +111,7 @@ class WebServer:
             "home": ("Home motors", lambda b: ("job", s.home, {}), True),
             "set-level": ("Set this as level", lambda b: ("job", s.set_level, {}), True),
             "auto-centre": (None, lambda b: {"auto_centre": s.set_auto_centre(bool(b.get("on")))}, True),
+            "guiding": (None, lambda b: {"guiding": s.set_guiding(bool(b.get("on")))}, True),
             "gps-use": (None, lambda b: s.use_gps_location(), True),
         }
 

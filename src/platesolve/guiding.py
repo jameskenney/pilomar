@@ -1,0 +1,360 @@
+"""Plate-solve guiding: keep the target centred during an observation.
+
+Why: Pi-lomar's own drift tracker lets the view creep. On the 135 mm lens the Rosette slid about
+0.5 degrees in 24 minutes (16 Dec 2026), and on the 50 mm M42 drifted 0.25 degrees an hour (7 Dec).
+A plate solve knows exactly where the camera points, so correcting from solves always pulls the
+view back to the same spot, whatever caused the drift (base tilt, timing, a skipped gear tooth).
+
+How (setting pilomar.guiding.enabled, off by default; Plate solve tools -> Settings -> k, or the
+Observe tab):
+
+1. When the observation starts, the target's RA/Dec is the reference. Pi-lomar's own drift
+   tracker is paused for the run (Parameters.UseTracking), so the two don't fight; it's put back
+   when the observation ends.
+2. After a light frame is saved (hook in Pi-lomar's camera thread), at most once every interval_s
+   seconds a copy of that jpg is plate-solved in a background thread. The camera carries on.
+3. The solve is compared with where the target was at mid-exposure. If it is off by more than
+   min_px pixels, a correction (gain x error) is kept for the next gap between frames.
+4. At the next gap the camera thread makes the Tune and waits until the microcontroller has done
+   it, so no frame is taken while the motors jump. Then it carries on.
+
+Moving backwards: during tracking the gears are pressed the way the motors turn. A Tune the other way
+first only takes up gear slack: the camera stands still until the motor has come forward again, and
+that IS the correction (the sky moves on while the camera waits). So after a backward Tune the camera
+thread also waits that long (the smaller of the correction and the slack, at the axis's tracking
+speed, at most max_pause_s), and the next frame starts sharp instead of trailed.
+
+Safety: nothing happens above 80 degrees altitude (azimuth goes wild near the zenith); a jump larger
+than confirm_deg (a bad solve, or a real skipped gear tooth) is only corrected when the next solve
+agrees; nothing larger than max_deg is ever corrected; any failure just skips that solve.
+
+Every solve is written to guide_log.csv in the session folder, beside light/ and dark/.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import shutil
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+from .engine import astro
+from .engine.centering import backlash_settings, expected_fov_width, pointing_error
+from .engine.solvers import SolveError, SolveHint
+
+MAX_ALT_DEG = 80.0
+
+DEFAULTS = {
+    "enabled": False,
+    "interval_s": 60.0,      # At most one solve this often (a solve takes about 5 s on a Pi 5).
+    "gain": 0.8,             # Share of the measured error corrected each time (less overshoot).
+    "min_px": 3.0,           # Errors smaller than this many pixels (on the sky, per axis) are left alone.
+    "confirm_deg": 0.25,     # A bigger error is only corrected when the next solve agrees (within 0.1 deg).
+    "max_deg": 1.0,          # Never correct more than this; something is wrong (wrong target? clouds?).
+    "max_pause_s": 20.0,     # Longest wait after a backward Tune.
+    "pause_pilomar_tracker": True,  # Pause Pi-lomar's drift tracker while guiding.
+    "solve_cpulimit_s": 20,  # Give up on a solve after this long (clouds).
+}
+
+
+@dataclass
+class Correction:
+    d_az_deg: float
+    d_alt_deg: float
+    when: datetime
+    sep_deg: float
+
+
+def guide_settings(cfg: dict) -> dict:
+    out = dict(DEFAULTS)
+    out.update(cfg.get("pilomar", {}).get("guiding", {}) or {})
+    return out
+
+
+def decide(err_az: float, err_alt: float, sep: float, alt: float, scale_arcsec: float, g: dict,
+           previous_big: tuple[float, float] | None) -> tuple[tuple[float, float] | None, str,
+                                                            tuple[float, float] | None]:
+    """What to do about one solve.
+
+    err_az, err_alt: motor correction needed in degrees (target minus actual), sep: total miss on the sky.
+    Returns (correction or None, note, big error remembered for the next solve).
+    """
+    if alt > MAX_ALT_DEG:
+        return None, f"target above {MAX_ALT_DEG:g} deg: not guiding", None
+    if sep > float(g["max_deg"]):
+        return None, f"off by {sep:.3f} deg, more than max_deg {g['max_deg']}: not corrected", None
+    if sep > float(g["confirm_deg"]):
+        if previous_big is None or math.hypot(err_az * math.cos(math.radians(alt)) - previous_big[0],
+                                              err_alt - previous_big[1]) > 0.1:
+            return None, f"off by {sep:.3f} deg: waiting for the next solve to confirm", (
+                err_az * math.cos(math.radians(alt)), err_alt)
+    floor = float(g["min_px"]) * scale_arcsec / 3600.0
+    gain = float(g["gain"])
+    c_az = err_az * gain if abs(err_az * math.cos(math.radians(alt))) >= floor else 0.0
+    c_alt = err_alt * gain if abs(err_alt) >= floor else 0.0
+    if c_az == 0.0 and c_alt == 0.0:
+        return None, "within min_px: no correction", None
+    return (c_az, c_alt), "correct", None
+
+
+def backward_pause(c_az: float, c_alt: float, rate_az: float, rate_alt: float,
+                   slack_az: float, slack_alt: float, max_pause_s: float) -> float:
+    """Seconds to wait after a Tune that goes against the tracking direction (see the module notes)."""
+    waits = [0.0]
+    for c, rate, slack in ((c_az, rate_az, slack_az), (c_alt, rate_alt, slack_alt)):
+        if c == 0.0 or abs(rate) < 1e-6 or (c > 0) == (rate > 0):
+            continue
+        waits.append(min(abs(c), max(slack, 0.0)) / abs(rate) + 0.5)
+    return min(max(waits), float(max_pause_s))
+
+
+class Guider:
+    """One per Pi-lomar run, made by the service. All methods are safe to call from any thread."""
+
+    def __init__(self, adapter, get_cfg: Callable[[], dict], make_solver, workdir: Path,
+                 log: Callable[..., None]):
+        self.adapter = adapter
+        self.get_cfg = get_cfg
+        self.make_solver = make_solver
+        self.workdir = Path(workdir)
+        self.log = log
+        self._lock = threading.Lock()
+        self.active = False
+        self._reset()
+
+    def _reset(self):
+        self.target = None            # (name, ra, dec) held for this run.
+        self.pending: Correction | None = None
+        self.busy = False
+        self.next_solve = 0.0         # time.monotonic() when the next solve may start.
+        self.previous_big = None
+        self.saved_use_tracking = None
+        self.solves = self.failed = self.corrections = 0
+        self.total_az = self.total_alt = 0.0
+        self.last: dict | None = None
+        self.started_at: datetime | None = None
+        self.csv_path: Path | None = None
+
+    # ------------------------------------------------------------ start and finish
+
+    def enabled(self) -> bool:
+        return bool(guide_settings(self.get_cfg())["enabled"])
+
+    def start(self) -> None:
+        """An observation is starting (or guiding was switched on during one)."""
+        with self._lock:
+            if self.active:
+                return
+            self._reset()
+            if not self.enabled():
+                return
+            t = self.adapter.current_target()
+            if not t or t.get("ra_deg") is None:
+                self.log("platesolve: guiding not started: no RA/Dec target", level="warning")
+                return
+            self.target = (t.get("name", "?"), float(t["ra_deg"]), float(t["dec_deg"]))
+            self.started_at = datetime.now(timezone.utc)
+            try:
+                folder = self.adapter.session_folder()
+                self.csv_path = Path(folder) / "guide_log.csv" if folder else None
+            except Exception:
+                self.csv_path = None
+            if guide_settings(self.get_cfg())["pause_pilomar_tracker"]:
+                try:
+                    self.saved_use_tracking = self.adapter.set_pilomar_drift_tracking(False)
+                except Exception as e:
+                    self.log("platesolve: guiding couldn't pause Pi-lomar's drift tracker:", e, level="warning")
+            self.active = True
+        self.log(f"platesolve: guiding on for {self.target[0]} (RA {self.target[1]:.4f}, Dec {self.target[2]:.4f});"
+                 f" Pi-lomar's drift tracker {'paused' if self.saved_use_tracking is not None else 'unchanged'}")
+
+    def finish(self) -> None:
+        """The observation has ended (or guiding was switched off). Safe to call more than once."""
+        with self._lock:
+            if not self.active:
+                return
+            self.active = False
+            self.pending = None
+            saved, self.saved_use_tracking = self.saved_use_tracking, None
+        if saved is not None:
+            try:
+                self.adapter.set_pilomar_drift_tracking(saved)
+            except Exception as e:
+                self.log("platesolve: guiding couldn't restore Pi-lomar's drift tracker:", e, level="warning")
+        self.log(f"platesolve: guiding off: {self.solves} solves, {self.failed} failed, {self.corrections} "
+                 f"corrections, total azimuth {self.total_az:+.3f} deg, altitude {self.total_alt:+.3f} deg")
+
+    # ------------------------------------------------------------ the camera thread's hook
+
+    def frame_done(self) -> None:
+        """A light frame has just been saved. Runs in Pi-lomar's camera thread: the next frame waits for this."""
+        if not self.active:
+            return
+        with self._lock:
+            corr, self.pending = self.pending, None
+        if corr is not None:
+            self._apply(corr)
+            with self._lock:  # The next solve must measure a frame taken after the move.
+                self.next_solve = time.monotonic() + 0.1
+            return
+        if self.busy or time.monotonic() < self.next_solve:
+            return
+        try:
+            jpg, when = self.adapter.last_light()
+        except Exception as e:
+            self.log("platesolve: guiding: no light frame to solve:", e, level="warning")
+            return
+        if jpg is None or not Path(jpg).exists():
+            return
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        copy = self.workdir / ("guide_" + Path(jpg).name)
+        try:
+            shutil.copyfile(jpg, copy)  # Pi-lomar may tidy the original away; the solver gets its own copy.
+        except OSError as e:
+            self.log("platesolve: guiding: copy failed:", e, level="warning")
+            return
+        interval = float(guide_settings(self.get_cfg())["interval_s"])
+        with self._lock:
+            self.busy = True
+            self.next_solve = time.monotonic() + interval
+        threading.Thread(target=self._solve, args=(copy, Path(jpg).name, when),
+                         name="platesolve-guide", daemon=True).start()
+
+    # ------------------------------------------------------------ solving (background thread)
+
+    def _solve(self, image: Path, name: str, when: datetime) -> None:
+        row = {"utc": when.isoformat(timespec="seconds"), "file": name}
+        try:
+            row.update(self._measure(image, when))
+        except SolveError as e:
+            with self._lock:
+                self.failed += 1
+            row["note"] = f"not solved: {e}"
+        except Exception as e:  # Never let guiding break the observation.
+            with self._lock:
+                self.failed += 1
+            row["note"] = f"error: {e}"
+            self.log("platesolve: guiding error:", e, level="warning")
+        finally:
+            try:
+                image.unlink()
+            except OSError:
+                pass
+            self._write(row)
+            with self._lock:
+                self.busy = False
+
+    def _measure(self, image: Path, when: datetime) -> dict:
+        cfg = self.get_cfg()
+        g = guide_settings(cfg)
+        name, ra, dec = self.target
+        site = self.adapter.site()
+        solver_cfg = dict(cfg)
+        solver_cfg["solver"] = dict(cfg["solver"])
+        a = dict(cfg["solver"].get("astrometry", {}))
+        a["cpulimit_s"] = int(g["solve_cpulimit_s"])
+        solver_cfg["solver"]["astrometry"] = a
+        solver = self.make_solver(solver_cfg, self.workdir)
+        fov = expected_fov_width(cfg)
+        sol = solver.solve(image, SolveHint(ra, dec, max(2.0, fov), fov))
+
+        class _T:  # pointing_error only needs these two.
+            ra_deg, dec_deg = ra, dec
+        err = pointing_error(_T, sol, site, when)
+        with self._lock:
+            self.solves += 1
+            prev = self.previous_big
+        corr, note, big = decide(err.d_az_deg, err.d_alt_deg, err.separation_deg, err.sky_target_alt,
+                                 sol.scale_arcsec, g, prev)
+        with self._lock:
+            self.previous_big = big
+            if corr is not None and self.active:
+                self.pending = Correction(corr[0], corr[1], when, err.separation_deg)
+            self.last = {"time": when.isoformat(timespec="seconds"), "sep_deg": round(err.separation_deg, 4),
+                         "east_deg": round(err.east_deg, 4), "north_deg": round(err.north_deg, 4),
+                         "sep_px": round(err.separation_deg * 3600 / sol.scale_arcsec, 1), "note": note}
+        return {"ra_deg": round(sol.ra_deg, 5), "dec_deg": round(sol.dec_deg, 5),
+                "east_deg": round(err.east_deg, 5), "north_deg": round(err.north_deg, 5),
+                "sep_deg": round(err.separation_deg, 5), "need_az_deg": round(err.d_az_deg, 5),
+                "need_alt_deg": round(err.d_alt_deg, 5), "target_alt_deg": round(err.sky_target_alt, 3),
+                "planned_az_deg": round(corr[0], 5) if corr else 0.0,
+                "planned_alt_deg": round(corr[1], 5) if corr else 0.0, "note": note}
+
+    # ------------------------------------------------------------ correcting (camera thread)
+
+    def _rates(self) -> tuple[float, float]:
+        """Tracking speed of each axis now, degrees a second (sign = direction)."""
+        _, ra, dec = self.target
+        site = self.adapter.site()
+        now = astro.utcnow()
+        alt1, az1 = astro.j2000_to_altaz(ra, dec, site, now)
+        alt2, az2 = astro.j2000_to_altaz(ra, dec, site, now + timedelta(seconds=60))
+        return (((az2 - az1 + 180) % 360) - 180) / 60.0, (alt2 - alt1) / 60.0
+
+    def _apply(self, c: Correction) -> None:
+        cfg = self.get_cfg()
+        g = guide_settings(cfg)
+        try:
+            # Same steps-per-degree and signs as centring (engine/mount.py to_steps), so a guide Tune moves the
+            # same way a centring Tune does.
+            m = cfg["mount"]
+            k_az = float(m["steps_per_degree_az"]) * int(m.get("az_sign", 1))
+            k_alt = float(m["steps_per_degree_alt"]) * int(m.get("alt_sign", 1))
+            s_az, s_alt = int(round(c.d_az_deg * k_az)), int(round(c.d_alt_deg * k_alt))
+            if s_az == 0 and s_alt == 0:
+                return
+            d_az, d_alt = s_az / k_az, s_alt / k_alt  # What was really asked for, after rounding to steps.
+            ok = self.adapter.tune_steps(s_az, s_alt, timeout_s=30.0)
+            rate_az, rate_alt = self._rates()
+            slack_az, slack_alt = backlash_settings(cfg)
+            wait = backward_pause(d_az, d_alt, rate_az, rate_alt, slack_az, slack_alt, float(g["max_pause_s"]))
+        except Exception as e:
+            self.log("platesolve: guiding Tune failed:", e, level="warning")
+            return
+        with self._lock:
+            self.corrections += 1
+            self.total_az += d_az
+            self.total_alt += d_alt
+        self.log(f"platesolve: guiding Tune azimuth {s_az:+d}, altitude {s_alt:+d} steps "
+                 f"(off {c.sep_deg:.4f} deg){'' if ok else ' (not acknowledged)'}"
+                 f"{f'; waiting {wait:.1f} s for the gear slack' if wait > 0 else ''}")
+        self._write({"utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "file": "",
+                     "applied_az_steps": s_az, "applied_alt_steps": s_alt, "pause_s": round(wait, 1),
+                     "note": "Tune made" if ok else "Tune not acknowledged"})
+        if wait > 0:
+            time.sleep(wait)
+
+    # ------------------------------------------------------------ records
+
+    FIELDS = ["utc", "file", "ra_deg", "dec_deg", "east_deg", "north_deg", "sep_deg", "need_az_deg",
+              "need_alt_deg", "target_alt_deg", "planned_az_deg", "planned_alt_deg", "applied_az_steps",
+              "applied_alt_steps", "pause_s", "note"]
+
+    def _write(self, row: dict) -> None:
+        p = self.csv_path
+        if p is None:
+            return
+        try:
+            new = not p.exists()
+            with p.open("a", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=self.FIELDS, extrasaction="ignore")
+                if new:
+                    w.writeheader()
+                w.writerow(row)
+        except OSError:
+            pass
+
+    def status(self) -> dict:
+        with self._lock:
+            minutes = ((datetime.now(timezone.utc) - self.started_at).total_seconds() / 60
+                       if self.started_at else 0.0)
+            return {"enabled": self.enabled(), "active": self.active, "solves": self.solves,
+                    "failed": self.failed, "corrections": self.corrections,
+                    "total_az_deg": round(self.total_az, 4), "total_alt_deg": round(self.total_alt, 4),
+                    "minutes": round(minutes, 1), "last": self.last,
+                    "log": str(self.csv_path) if self.csv_path else None}

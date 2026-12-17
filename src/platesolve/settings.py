@@ -46,6 +46,10 @@ PILOMAR_DEFAULTS: dict = {
         # caused by the tilted base. Off by default. Takes effect when the next observation starts.
         # max_change_deg: the most it may move either axis away from Pi-lomar's own angles in one observation.
         "tracking": {"apply_model": False, "max_change_deg": 1.0},
+        # Plate-solve guiding (guiding.py): during an observation, solve a light frame about once a minute and
+        # Tune the target back to the centre between frames. Off by default. See guiding.py for each setting.
+        "guiding": {"enabled": False, "interval_s": 60, "gain": 0.8, "min_px": 3, "confirm_deg": 0.25,
+                    "max_deg": 1.0, "max_pause_s": 20, "pause_pilomar_tracker": True, "solve_cpulimit_s": 20},
     },
     "web": {
         # Off until switched on from Plate solve tools (or here).

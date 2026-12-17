@@ -15997,6 +15997,7 @@ def CameraHandler(outboundqueue,inboundqueue):
                             f.write(str(NowUTC()) + '\t' + str(PhotoCount) + '\t' + str(obs_start) + '\t' + str(obs_end) + '\t')
                             f.write(str(obs_time) + '\t' + str(tempra) + '\t' + str(tempdec) + '\t')
                             f.write(str(tempaz) + '\t' + str(tempalt) + '\t' + str(streaksdetected) + '\n')
+                        if PlateSolveHooks: PlateSolveHooks.light_frame_done() # Plate solving: guiding may solve a copy, or Tune before the next frame (off unless switched on).
                     else:
                         CamLog.Log("CameraHandler: Image capture did not succeed. Stopping.",level='error')
                         RunThread = False # Something went wrong, quit!
@@ -17667,6 +17668,7 @@ def ObservationRun(batchmode=False):
 
     # End of observation...    
     ObsSession.SetMotorControlMode('idle') # The motors should now be idle.
+    if PlateSolveHooks: PlateSolveHooks.tracking_stopped() # Plate solving: guiding ends and Pi-lomar's drift tracker setting is put back.
     FlagObservationEnd() # Mark that the observation run has completed successfully. This tells the next observationrun that all is OK. It's also called by the menu for safety.
 
     # After this point, no processes have an impact on the state of the observation. It is considered successfully complete.

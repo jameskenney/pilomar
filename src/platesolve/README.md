@@ -27,7 +27,7 @@ The last option on Pi-lomar's main menu. Existing option numbers don't change.
 | 5 Measure gear slack (backlash) | Tune +2°, −2°, +2° on each axis with a solve after each. Point 30–60° up first. Centring keeps refining it afterwards. |
 | 6 Web page start/stop | Starts the web page and shows its address. |
 | 7 Live focus meter | Streams short pictures and shows the star width in pixels (smaller is sharper), better/worse, and the best so far, while you turn the focus ring. Enter stops it. Also on the web page's Focus tab, to watch from a phone at the telescope. Not during an observation (it needs the camera). |
-| 8 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off and the optional GPS. |
+| 8 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off, keep centred (guiding) on/off and the optional GPS. |
 
 Plate-solve pictures use Pi-lomar's camera with their own exposure, separate from Pi-lomar's exposure setting (main menu 6), so the photos can use whatever suits the target: a planet at 0.5 s, say, while the solver still sees enough stars. The default follows the lens chosen in Camera tools → Choose lens:
 
@@ -40,6 +40,17 @@ Plate-solve pictures use Pi-lomar's camera with their own exposure, separate fro
 | 50mm | 2 s, gain 16 |
 
 Other focal lengths use the nearest one. Long lenses get more gain rather than longer exposures, because Pi-lomar doesn't track while it waits at the menu: 2 s keeps star trails under about 5 pixels on the 50mm. Settings and status shows what's in use; change it in the settings file (`capture.exposure_s` / `capture.gain` for every lens, or `capture.by_lens`). With Pi-lomar's camera disabled, Pi-lomar draws a simulated star field instead, so everything can be tried indoors.
+
+## Keep centred: plate-solve guiding
+
+Off by default. Switch it on with Plate solve tools → Settings and status → `k`, or the tick box on the web page's Observe tab (it starts or stops straight away during an observation).
+
+During an observation, about once a minute a copy of the newest light frame is plate-solved in the background (about 5 s on a Pi 5; the camera carries on). The solve is compared with where the target was at mid-exposure, and if it is off by more than 3 pixels, 80% of the error is Tuned back in the next gap between frames: no frame is taken while the motors move. Pi-lomar's own drift tracker is paused while guiding runs and put back when the observation ends.
+
+- A Tune against the tracking direction first takes up gear slack, so the camera stands still while the sky moves on: that is the correction. The camera thread waits that long (at most 20 s) so the next frame starts sharp.
+- A jump bigger than 0.25° (a bad solve, or a skipped gear tooth) is only corrected when the next solve agrees; nothing over 1° is ever corrected; above 80° altitude it does nothing.
+- Every solve and Tune goes in `guide_log.csv` in the session folder, beside `light/`.
+- Settings (`pilomar.guiding` in the settings file): `interval_s` 60, `gain` 0.8, `min_px` 3, `confirm_deg` 0.25, `max_deg` 1.0, `max_pause_s` 20, `pause_pilomar_tracker` true, `solve_cpulimit_s` 20.
 
 ## Web page
 
@@ -110,6 +121,7 @@ Logs, solutions, annotated pictures, the pointing model and thumbnails go in `da
 | `menu.py` | Plate solve tools. |
 | `jobs.py` | The shared turn-taking between terminal and web page, and background jobs. |
 | `web/` | The web page (standard library HTTP server, one HTML, CSS and JS file). |
+| `guiding.py` | Keep centred: plate-solve guiding during observations. |
 | `gps.py` | Optional GPS. |
 | `settings.py` | Settings file. |
 | `engine/` | pilomar-platesolve v0.4.2 (MIT), unchanged: solving, centring, pointing model, backlash, annotation. |

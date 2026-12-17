@@ -63,6 +63,10 @@ class PlateSolveService:
         self.tracking = ModelTracking(enabled=lambda: bool(self.cfg["pilomar"].get("tracking", {}).get("apply_model")),
                                       load_model=lambda: self._model()[0], log=adapter.log,
                                       max_deg=float(tr.get("max_change_deg", 1.0)))
+        from .guiding import Guider
+        # Plate-solve guiding during observations (guiding.py). Off unless pilomar.guiding.enabled.
+        self.guider = Guider(adapter, get_cfg=lambda: self.cfg, make_solver=lambda cfg, wd: self.make_solver(cfg, wd),
+                             workdir=self._workdir() / "guide", log=adapter.log)
 
     # ------------------------------------------------------------------ setup
 
@@ -164,6 +168,8 @@ class PlateSolveService:
 
     def terminal_end(self):
         """Pi-lomar main menu PostCall."""
+        if not self.adapter.observation_running():
+            self.guider.finish()  # Belt and braces after Begin observation; does nothing if guiding isn't running.
         self.gate.release()
 
     # ------------------------------------------------------------------ targets
@@ -741,6 +747,15 @@ class PlateSolveService:
         settings.save_user_value(self.cfg, "pilomar.tracking.apply_model", bool(on))
         return bool(on)
 
+    def set_guiding(self, on: bool) -> bool:
+        """Plate-solve guiding on/off. Takes effect at once if an observation is running, else at the next one."""
+        settings.save_user_value(self.cfg, "pilomar.guiding.enabled", bool(on))
+        if on and self.adapter.observation_running():
+            self.guider.start()
+        elif not on:
+            self.guider.finish()
+        return bool(on)
+
     def start_web(self):
         from .web.server import WebServer
         if self.web is None:
@@ -844,7 +859,10 @@ class PlateSolveService:
         """Pi-lomar's Begin observation, with its 'OK to start?' answered by pressing Start on the page."""
         if self.adapter.observation_running():
             raise RuntimeError("an observation is already running")
-        self.run_pilomar(job, "BeginObservation", scripted=[("OK to start observation", "y")])
+        try:
+            self.run_pilomar(job, "BeginObservation", scripted=[("OK to start observation", "y")])
+        finally:
+            self.guider.finish()  # Normally done by Pi-lomar's tracking_stopped hook already; harmless twice.
 
     # ------------------------------------------------------------------ live focus meter
 
@@ -906,6 +924,7 @@ class PlateSolveService:
                "auto_centre": bool(self.cfg["pilomar"].get("auto_centre_after_goto")),
                "model_tracking": dict(self.tracking.status(),
                                       enabled=bool(self.cfg["pilomar"].get("tracking", {}).get("apply_model"))),
+               "guiding": self.guider.status(),
                "pin_required": bool(self.cfg["web"].get("control_pin"))}
         try:
             out["az_deg"], out["alt_deg"] = [round(v, 3) for v in a.position()]

@@ -125,6 +125,8 @@
         <button type="button" id="obs-start" class="primary">Begin observation</button>
         <button type="button" id="obs-stop">Stop observation</button>
       </div>
+      <label class="check"><input type="checkbox" id="guiding"> Keep the target centred with plate solves</label>
+      <p id="obs-guide" class="hint">About once a minute a light frame is plate-solved and the target is nudged back to the centre between frames. Pi-lomar's own drift tracker is paused while this runs.</p>
       <div id="obs-keys-2" class="obs-keys" hidden>
         <button type="button" data-key="p">Preview picture</button>
         <button type="button" data-key="t">Tracking on/off</button>

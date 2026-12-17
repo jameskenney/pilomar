@@ -335,6 +335,9 @@ function renderObserve(st) {
   $("obs-start").disabled = busyNow || running;
   $("obs-stop").disabled = !running && !webObs;
   $("obs-keys-2").hidden = !running;
+  const gd = st.guiding || {};
+  if (document.activeElement !== $("guiding")) $("guiding").checked = !!gd.enabled;
+  $("obs-guide").textContent = guideLine(gd, running);
   const form = $("session-form");
   if (!sessionDirty && !form.contains(document.activeElement)) {
     if (ses.exposure_s !== undefined && ses.exposure_s !== null) $("s-exposure").value = ses.exposure_s;
@@ -351,6 +354,14 @@ function renderObserve(st) {
     $("obs-latest-link").href = "/picture?path=" + encodeURIComponent(st.newest_picture);
     $("obs-latest-cap").textContent = "Newest picture: " + st.newest_picture.split("/").pop();
   } else fig.hidden = true;
+}
+
+function guideLine(gd, running) {
+  if (!gd.enabled) return "About once a minute a light frame is plate-solved and the target is nudged back to the centre between frames. Pi-lomar's own drift tracker is paused while this runs.";
+  if (!gd.active) return running ? "Guiding is on but not running for this observation (see Pi-lomar's log)." : "Guiding starts with the next observation.";
+  const last = gd.last;
+  const off = last ? `Last check: off by ${fmt(last.sep_deg * 60, 1)}′ (${fmt(last.sep_px, 0)} px). ` : "Waiting for the first solve. ";
+  return off + `${gd.solves} solved, ${gd.failed} not solved, ${gd.corrections} corrections in ${fmt(gd.minutes, 0)} min.`;
 }
 
 function renderTools(st) {
@@ -539,6 +550,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.querySelectorAll("[data-key]").forEach((b) => { b.onclick = () => post("key", { key: b.dataset.key }); });
   $("auto-centre").onchange = (e) => post("auto-centre", { on: e.target.checked });
+  $("guiding").onchange = (e) => post("guiding", { on: e.target.checked });
   $("stop").onclick = () => post("stop");
   $("obs-start").onclick = async () => {
     const ses = (status && status.session) || {};

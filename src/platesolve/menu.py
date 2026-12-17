@@ -129,6 +129,14 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print("Model while tracking is now " + ("ON: from the next observation, Pi-lomar's tracking is corrected "
                                                 "for the base tilt found by Startup alignment." if on else "OFF."))
 
+    def toggle_guiding():
+        # Settings and status -> k. Saved in data/platesolve/config.json; starts/stops at once during an observation.
+        on = not bool(s.cfg["pilomar"].get("guiding", {}).get("enabled"))
+        s.set_guiding(on)
+        print("Plate-solve guiding is now " + ("ON: during observations a light frame is solved about once a "
+                                               "minute and the target is Tuned back to the centre between frames. "
+                                               "Pi-lomar's own drift tracker is paused while it runs." if on else "OFF."))
+
     def web():
         # Option 6. The web page runs in its own thread inside Pi-lomar, and stops when Pi-lomar exits.
         if s.web and s.web.running():
@@ -175,6 +183,9 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         print(f"Model tracking    : {'on' if mt.get('enabled') else 'off'}"
               + (f" (running: change {mt['change_az_deg']:+.3f}° az, {mt['change_alt_deg']:+.3f}° alt)"
                  if mt.get("active") else ""))
+        gd = st.get("guiding") or {}
+        print(f"Guiding           : {'on' if gd.get('enabled') else 'off'}"
+              + (f" (running: {gd['solves']} solves, {gd['corrections']} corrections)" if gd.get("active") else ""))
         print(f"Web page          : {s.web.url() if s.web and s.web.running() else 'off'}")
         print(f"Horizon mask      : {s.horizon().describe()}")
         from .settings import solve_exposure
@@ -220,10 +231,13 @@ def build_menu(service, proceduremenu, titlefg=None, titlebg=None):
         status()
         print()
         print("a  Auto-centre after GOTO on/off    m  Model while tracking on/off")
-        print("g  GPS location (optional)          Enter  back")
+        print("k  Keep centred (guiding) on/off    g  GPS location (optional)")
+        print("Enter  back")
         choice = _ask("Choose: ").lower()
         if choice == "a":
             toggle_auto()
+        elif choice == "k":
+            toggle_guiding()
         elif choice == "m":
             toggle_model_tracking()
         elif choice == "g":
