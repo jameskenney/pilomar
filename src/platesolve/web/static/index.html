@@ -117,7 +117,7 @@
   </main>
 
   <main id="view-observe" class="observe-view" hidden>
-    <section class="card" aria-labelledby="obs-h">
+    <section class="card obs-main" aria-labelledby="obs-h">
       <h2 id="obs-h">Observation</h2>
       <p id="obs-target" class="obs-target">No target</p>
       <p id="obs-progress" class="obs-progress">Not running</p>
@@ -133,13 +133,17 @@
         <button type="button" data-key="+">Longer exposure</button>
         <button type="button" data-key="-">Shorter exposure</button>
       </div>
+    </section>
+
+    <section class="card obs-image" aria-label="Newest picture">
       <figure id="obs-latest" class="obs-latest" hidden>
         <a id="obs-latest-link" target="_blank" rel="noopener"><img id="obs-latest-img" alt="Newest picture"></a>
         <figcaption id="obs-latest-cap" class="hint"></figcaption>
       </figure>
+      <p id="obs-latest-empty" class="obs-latest-empty">The newest picture appears here once Pi-lomar has taken one.</p>
     </section>
 
-    <section class="card" aria-labelledby="ses-h">
+    <section class="card obs-settings" aria-labelledby="ses-h">
       <h2 id="ses-h">Settings</h2>
       <form id="session-form" class="session-form" autocomplete="off">
         <label>Exposure<span class="field"><input id="s-exposure" type="number" min="0.001" step="any" inputmode="decimal"><span class="unit">s</span></span></label>
@@ -150,7 +154,7 @@
       <p class="hint">Dark frames: how many darks each Darks set takes (Flats, Bias and Dark flats use the same number). Changing the exposure starts a new session folder, so Pi-lomar may ask whether the current session is complete.</p>
     </section>
 
-    <section class="card" aria-labelledby="cal-h">
+    <section class="card obs-cal" aria-labelledby="cal-h">
       <h2 id="cal-h">Calibration frames</h2>
       <div class="cal-grid">
         <button type="button" data-pilomar="TakeDarkFrameSet">Darks<span>lens cap on</span></button>
@@ -163,7 +167,7 @@
   </main>
 
   <main id="view-tools" class="tools-view" hidden>
-    <section class="card" aria-labelledby="menu-h">
+    <section class="card tools-menu" aria-labelledby="menu-h">
       <h2 id="menu-h">Pi-lomar's menu</h2>
       <p class="hint">Every option of Pi-lomar's main menu, the same as at the terminal. When it asks something, the question appears below.</p>
       <div id="menu-list" class="menu-list"></div>
@@ -192,6 +196,7 @@
         </div>
         <figcaption class="hint">Live picture, brightened so faint stars show. Measured stars are circled. Tap any star to enlarge it below.</figcaption>
       </figure>
+      <div class="focus-side">
       <div class="focus-buttons focus-buttons-top">
         <button type="button" id="f-start" class="primary">Start</button>
         <button type="button" id="f-stop">Stop</button>
@@ -211,6 +216,7 @@
       </div>
       <p id="f-info" class="hint"></p>
       <p class="hint">Smaller is sharper. Keep turning while it falls; when it starts rising you've gone past best focus, so turn back to the best value. It measures the 8 brightest stars that aren't overexposed (single hot pixels are ignored).</p>
+      </div>
     </section>
   </main>
 
@@ -260,7 +266,16 @@
     </form>
   </dialog>
 
-  <div class="stopbar">
+  <div class="stopbar" id="stopbar">
+    <!-- Wider screens: a summary of what /api/status already reports (no extra requests). -->
+    <dl id="status-items" class="status-items" aria-label="Telescope status">
+      <div><dt>Link</dt><dd id="st-link">–</dd></div>
+      <div><dt>Doing</dt><dd id="st-doing">–</dd></div>
+      <div><dt>Target</dt><dd id="st-target">–</dd></div>
+      <div><dt>Observation</dt><dd id="st-obs">–</dd></div>
+      <div class="st-wide"><dt>Guiding</dt><dd id="st-guide">–</dd></div>
+      <div class="st-wide"><dt>Exposure</dt><dd id="st-exp">–</dd></div>
+    </dl>
     <p id="toast" class="toast" role="status" aria-live="polite"></p>
     <button type="button" id="stop" class="stop">Stop</button>
   </div>

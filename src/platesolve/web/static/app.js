@@ -233,6 +233,7 @@ function render(st) {
   renderObserve(st);
   renderTools(st);
   renderAsk(st);
+  renderStatusItems(st);
 }
 
 // ---------------------------------------------------------------- live focus meter
@@ -281,6 +282,7 @@ function renderFocus(f) {
     if (frame.dataset.src !== src) { frame.src = src; frame.dataset.src = src; }
     frame.hidden = false;
     $("f-frame-empty").hidden = true;
+    frame.parentElement.classList.add("has-frame");  // The box then hugs the picture, so the tap mark lines up.
   }
   showFocusZoom(f.n, f.stars > 0);
 }
@@ -348,12 +350,52 @@ function renderObserve(st) {
   const fig = $("obs-latest");
   if (st.newest_picture) {
     fig.hidden = false;
-    const src = "/thumb?path=" + encodeURIComponent(st.newest_picture);
+    $("obs-latest-empty").hidden = true;
+    const path = encodeURIComponent(st.newest_picture);
     const img = $("obs-latest-img");
-    if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
-    $("obs-latest-link").href = "/picture?path=" + encodeURIComponent(st.newest_picture);
-    $("obs-latest-cap").textContent = "Newest picture: " + st.newest_picture.split("/").pop();
-  } else fig.hidden = true;
+    // Phones and tablets: the 320 px thumbnail, as before. Desktop, only while Observe is on screen: the
+    // saved picture itself (served as-is, never changed), because the image is shown large there.
+    const big = wideScreen.matches && !$("view-observe").hidden;
+    const src = (big ? "/picture?path=" : "/thumb?path=") + path;
+    const cur = img.dataset.src || "";
+    // A new picture always loads; the same picture is only reloaded to go from thumbnail to full size.
+    if (big ? cur !== src : !cur.endsWith("?path=" + path)) { img.src = src; img.dataset.src = src; }
+    $("obs-latest-link").href = "/picture?path=" + path;
+    const parts = st.newest_picture.split("/");
+    const name = parts.pop(), folder = parts.length ? parts[parts.length - 1] : "";
+    const session = parts.length > 1 ? parts[parts.length - 2].replace(/_/g, " ") : "";
+    $("obs-latest-cap").textContent = "Newest picture: " + name + (folder ? ` · ${folder}` : "") + (session ? ` · ${session}` : "");
+  } else { fig.hidden = true; $("obs-latest-empty").hidden = false; }
+  fig.parentElement.classList.toggle("empty", !st.newest_picture);  // Phones hide the empty panel, as before.
+}
+
+// ---------------------------------------------------------------- status bar summary (wider screens)
+
+function setText(id, text) { const e = $(id); if (e.textContent !== text) e.textContent = text; }
+
+function renderStatusItems(st) {
+  const busy = st.busy, job = st.job;
+  const jobRunning = !!(job && job.state === "running");
+  setText("st-doing", st.restart_required ? "Restart needed"
+    : busy === "terminal" ? "Terminal in use"
+    : busy ? busy.replace(/^web: /, "")
+    : jobRunning ? job.name
+    : st.observation_running ? "Observing" : "Idle");
+  const t = st.target;
+  setText("st-target", t ? t.name + (t.alt_deg !== undefined && t.alt_deg !== null ? (t.alt_deg > 0 ? ` · ${fmt(t.alt_deg, 1)}° up` : " · below horizon") : "") : "None");
+  const ses = st.session || {};
+  const n = lightCount(st.session_images);
+  setText("st-obs", st.observation_running ? `${n}${ses.batch_size ? " of " + ses.batch_size : ""} light frames`
+    : (jobRunning && job.name === "Observation") ? "Starting…" : "Not running");
+  const gd = st.guiding;
+  setText("st-guide", !gd ? "–" : !gd.enabled ? "Off" : !gd.active ? "On, waiting"
+    : gd.last ? `Active · off ${fmt(gd.last.sep_deg * 60, 1)}′` : "Active");
+  setText("st-exp", ses.exposure_s !== undefined && ses.exposure_s !== null ? `${ses.exposure_s} s` : "–");
+}
+
+function setLink(ok) {
+  setText("st-link", ok ? "Connected" : "No answer");
+  $("st-link").classList.toggle("bad", !ok);
 }
 
 function guideLine(gd, running) {
@@ -364,20 +406,52 @@ function guideLine(gd, running) {
   return off + `${gd.solves} solved, ${gd.failed} not solved, ${gd.corrections} corrections in ${fmt(gd.minutes, 0)} min.`;
 }
 
+// Tools: Pi-lomar's main menu shown in groups. The numbers stay Pi-lomar's own (its menu order);
+// an option not named here still appears, under "Other".
+const MENU_GROUPS = [
+  ["Telescope and tracking", ["SelectTarget", "BeginObservation", "ProgramStatus", "GotoTarget", "HomeAllMotors", "TrackingMenu", "MotorMenu"]],
+  ["Camera and exposure", ["SetExposureTime", "SetLightBatchSize", "SetControlBatchSize", "TakePreviewFrames", "TakeAutoFrames", "SetTimelapseDelay", "CameraMenu"]],
+  ["Calibration frames", ["TakeDarkFrameSet", "TakeFlatFrameSet", "TakeBiasFrameSet", "TakeDarkFlatFrameSet"]],
+  ["Observation planning and review", ["ScheduleMenu", "ScanForMeteors"]],
+  ["Weather and forecasting", ["OvernightForecast", "AuroraForecast"]],
+  ["Hardware and diagnostics", ["MicrocontrollerMenu", "MiscMenu"]],
+  ["Advanced and development tools", ["DevMenu"]],
+];
+
+function menuButton(o, i) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.dataset.pilomar = o.key;
+  if (o.unavailable) { b.dataset.unavailable = "1"; b.title = o.label + " " + o.unavailable; }
+  const num = document.createElement("span");
+  num.className = "n"; num.textContent = String(i + 1);
+  b.append(num, o.label);
+  b.onclick = () => runPilomar(o.key);
+  return b;
+}
+
 function renderTools(st) {
   const list = $("menu-list");
   const menu = st.menu || [];
   if (list.dataset.keys !== menu.map((o) => o.key).join(",")) {
-    list.replaceChildren(...menu.map((o, i) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.dataset.pilomar = o.key;
-      if (o.unavailable) { b.dataset.unavailable = "1"; b.title = o.label + " " + o.unavailable; }
-      const num = document.createElement("span");
-      num.className = "n"; num.textContent = String(i + 1);
-      b.append(num, o.label);
-      b.onclick = () => runPilomar(o.key);
-      return b;
+    const numbered = menu.map((o, i) => ({ o, i }));
+    const used = new Set();
+    const groups = MENU_GROUPS.map(([title, keys]) => {
+      const items = numbered.filter(({ o }) => keys.includes(o.key));
+      items.forEach(({ o }) => used.add(o.key));
+      return [title, items];
+    });
+    groups.push(["Other", numbered.filter(({ o }) => !used.has(o.key))]);
+    list.replaceChildren(...groups.filter(([, items]) => items.length).map(([title, items]) => {
+      const sec = document.createElement("section");
+      sec.className = "menu-group";
+      const h = document.createElement("h3");
+      h.textContent = title;
+      const box = document.createElement("div");
+      box.className = "menu-buttons";
+      box.append(...items.map(({ o, i }) => menuButton(o, i)));
+      sec.append(h, box);
+      return sec;
     }));
     list.dataset.keys = menu.map((o) => o.key).join(",");
   }
@@ -440,10 +514,11 @@ async function refresh() {
   clearTimeout(timer);
   try {
     const res = await fetch("/api/status", { cache: "no-store" });
-    if (res.ok) render(await res.json());
-    else toast("Pi-lomar didn't answer (" + res.status + ")", true);
+    if (res.ok) { render(await res.json()); setLink(true); }
+    else { toast("Pi-lomar didn't answer (" + res.status + ")", true); setLink(false); }
   } catch (e) {
     toast("Can't reach Pi-lomar. Is it still running?", true);
+    setLink(false);
   }
   const running = status && status.job && status.job.state === "running";
   const focusing = status && status.focus && status.focus.running;
@@ -503,6 +578,29 @@ function openLightbox(i) {
   if (!$("lightbox").open) $("lightbox").showModal();
 }
 
+// ---------------------------------------------------------------- layout
+
+// Same breakpoint as the side-by-side Observe and Focus layouts in style.css.
+const wideScreen = window.matchMedia("(min-width: 900px)");
+
+// The header and the fixed Stop bar change height as they wrap; the page keeps room for both so the
+// bar never covers a control. Only sizes are written: nothing here touches inputs or running jobs.
+function trackBarHeights() {
+  const root = document.documentElement.style;
+  const set = () => {
+    root.setProperty("--stopbar-h", $("stopbar").offsetHeight + "px");
+    root.setProperty("--header-h", document.querySelector(".bar").offsetHeight + "px");
+  };
+  set();
+  if ("ResizeObserver" in window) {
+    const ro = new ResizeObserver(set);
+    ro.observe($("stopbar")); ro.observe(document.querySelector(".bar"));
+  } else window.addEventListener("resize", set);
+  const relayout = () => { if (status) renderObserve(status); };
+  if (wideScreen.addEventListener) wideScreen.addEventListener("change", relayout);
+  else if (wideScreen.addListener) wideScreen.addListener(relayout);  // Older Safari.
+}
+
 // ---------------------------------------------------------------- wiring
 
 function setNight(on) {
@@ -520,6 +618,7 @@ function showView(name) {
 
 document.addEventListener("DOMContentLoaded", () => {
   drawDialFrame();
+  trackBarHeights();
   setNight(store.get("pilomar-night") === "1");
   $("night").onclick = () => setNight(!document.documentElement.classList.contains("night"));
   document.querySelectorAll(".view-btn").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
