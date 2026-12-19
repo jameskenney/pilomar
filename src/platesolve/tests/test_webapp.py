@@ -72,6 +72,31 @@ def add_fake_menu(g: dict) -> None:
     def flag_end():
         g["_ended"] = True
 
+    class proceduremenu:  # Like textcolor.proceduremenu: an object, not a function; Prompt() runs it.
+        menu_stack = []
+
+        def __init__(self, options, title):
+            self.Dictionary, self.title = options, title
+
+        def Prompt(self):
+            proceduremenu.menu_stack.append(self)
+            print(self.title)
+            print(" 1 About system")
+            while True:
+                answer = input("Menu option : ")
+                if answer == "1":
+                    self.Dictionary["About"]["call"]()
+                elif answer.lower() == "x":
+                    break
+            proceduremenu.menu_stack = proceduremenu.menu_stack[:-1]
+
+    def about():
+        g["_about"] = g.get("_about", 0) + 1
+        print("Pi-lomar version 1.3.0")
+
+    g["_menuclass"] = proceduremenu
+    misc = proceduremenu({"About": {"label": "About system", "call": about}}, "Miscellaneous tools menu")
+
     class Keyboard:
         def Check(self):  # A real keyboard with a key "held down": must never reach a web job.
             return "k"
@@ -85,6 +110,7 @@ def add_fake_menu(g: dict) -> None:
         "SetControlBatchSize": {"label": "Set control batch size", "call": set_control},
         "TakeDarkFrameSet": {"label": "Take dark frame set", "call": darks},
         "AuroraForecast": {"label": "Aurora forecast", "call": lambda: None},
+        "MiscMenu": {"label": "Miscellaneous tools", "call": misc},
         "PlateSolveMenu": {"label": "Plate solve tools", "call": lambda: None},
     }
 
@@ -219,6 +245,34 @@ class WebAppTest(WebTest):
         self.assertTrue(self.g["_ended"])             # Pi-lomar's postcall ran.
         self.assertFalse(self.status()["observation_running"])
         self.assertTrue(any("stop this observation" in line for line in job.log))
+
+    def test_submenu_runs_like_the_terminal(self):
+        # Pi-lomar's submenus are proceduremenu objects; calling one like a function crashed (18 Dec).
+        code, body = self.post("pilomar", {"key": "MiscMenu"})
+        self.assertEqual(code, 202, body)
+        j = self.wait_prompt()
+        self.assertEqual(j["prompt"], "Menu option :")
+        self.assertTrue(any("Miscellaneous tools menu" in line for line in j["log"]))
+        self.post("answer", {"job": j["id"], "text": "1"})
+        for _ in range(200):
+            j = self.status()["job"]
+            if j.get("prompt") and any("version 1.3.0" in line for line in j["log"]):
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.g.get("_about"), 1)
+        self.post("answer", {"job": j["id"], "text": "x"})
+        self.assertTrue(self.service.jobs.wait(5))
+        self.assertEqual(self.service.jobs.current.state, "done", self.service.jobs.current.message)
+        self.assertEqual(self.g["_menuclass"].menu_stack, [])
+
+    def test_stop_inside_a_submenu_leaves_the_menu_list_tidy(self):
+        self.g["_menuclass"].menu_stack = ["main menu"]  # The terminal's main menu is open.
+        self.post("pilomar", {"key": "MiscMenu"})
+        self.wait_prompt()
+        self.post("stop")
+        self.assertTrue(self.service.jobs.wait(5))
+        self.assertEqual(self.service.jobs.current.state, "cancelled")
+        self.assertEqual(self.g["_menuclass"].menu_stack, ["main menu"])
 
     def test_window_only_option_is_refused_plainly(self):
         self.post("pilomar", {"key": "AuroraForecast"})

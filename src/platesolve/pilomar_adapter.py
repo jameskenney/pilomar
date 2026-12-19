@@ -384,10 +384,30 @@ class PilomarAdapter:
         if key == "OvernightForecast":
             self._g("OvernightForecast")(independent=False)  # In this output, not a new terminal window.
             return
-        opts[key]["call"]()
+        call = opts[key]["call"]
+        if hasattr(call, "Prompt") and hasattr(call, "Dictionary"):
+            # A submenu (Motor tools, Camera tools, Miscellaneous tools...): a textcolor.proceduremenu
+            # object, not a function. Pi-lomar's own menu runs these with Prompt(), which draws the
+            # submenu and asks 'Menu option :' through input(), so it appears on the page; 'x' closes it.
+            self._prompt_submenu(call)
+        else:
+            call()
         post = opts[key].get("postcall")
         if post:
             post()
+
+    @staticmethod
+    def _prompt_submenu(menu) -> None:
+        """menu.Prompt(), keeping Pi-lomar's list of open menus right even when Stop ends it mid-question
+        (Prompt only removes itself from that shared list when it closes normally)."""
+        stack_owner = type(menu)
+        stack = getattr(stack_owner, "menu_stack", None)
+        depth = len(stack) if isinstance(stack, list) else None
+        try:
+            menu.Prompt()
+        finally:
+            if depth is not None and isinstance(getattr(stack_owner, "menu_stack", None), list):
+                stack_owner.menu_stack = stack_owner.menu_stack[:depth]
 
     def session_settings(self) -> dict:
         """Exposure and batch sizes, as Pi-lomar's main menu options 6, 7 and 8 set them."""
