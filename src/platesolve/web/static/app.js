@@ -234,6 +234,7 @@ function render(st) {
   renderTools(st);
   renderAsk(st);
   renderStatusItems(st);
+  renderStorage(st);
 }
 
 // ---------------------------------------------------------------- live focus meter
@@ -367,6 +368,50 @@ function renderObserve(st) {
     $("obs-latest-cap").textContent = "Newest picture: " + name + (folder ? ` · ${folder}` : "") + (session ? ` · ${session}` : "");
   } else { fig.hidden = true; $("obs-latest-empty").hidden = false; }
   fig.parentElement.classList.toggle("empty", !st.newest_picture);  // Phones hide the empty panel, as before.
+}
+
+// ---------------------------------------------------------------- storage (Observe)
+
+// Decimal units, the way drives are sold: a 128 GB card shows as 128 GB.
+function bytesText(b) {
+  if (b === null || b === undefined) return "–";
+  const units = [["TB", 1e12], ["GB", 1e9], ["MB", 1e6], ["KB", 1e3]];
+  for (const [u, n] of units) if (b >= n) { const v = b / n; return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " " + u; }
+  return b + " B";
+}
+
+function renderStorage(st) {
+  const s = st.storage;
+  const note = $("sto-note");
+  if (!s || s.error || !s.total_bytes) {
+    ["sto-used", "sto-pct", "sto-free", "sto-session", "sto-frames"].forEach((id) => setText(id, "–"));
+    $("sto-fill").style.width = "0%";
+    setText("sto-note", s && s.error ? "Couldn't read the disk: " + s.error : "Waiting for Pi-lomar…");
+    note.classList.remove("bad");
+    return;
+  }
+  const pct = s.percent_used;
+  setText("sto-used", `${bytesText(s.used_bytes)} / ${bytesText(s.total_bytes)}`);
+  setText("sto-pct", Math.round(pct) + "%");
+  $("sto-fill").style.width = Math.min(100, Math.max(0, pct)).toFixed(1) + "%";
+  $("sto-bar").setAttribute("aria-valuenow", String(Math.round(pct)));
+  $("sto-bar").classList.toggle("warn", pct >= 85 && pct < 95);
+  $("sto-bar").classList.toggle("bad", pct >= 95);
+  setText("sto-free", bytesText(s.free_bytes));
+  setText("sto-session", s.session_bytes ? bytesText(s.session_bytes) : "Nothing saved yet");
+  setText("sto-frames", s.frames_remaining === null || s.frames_remaining === undefined ? "–"
+    : s.frames_remaining.toLocaleString("en-US") + " frames");
+  // Warn when this observation's remaining light frames won't fit.
+  const ses = st.session || {};
+  const left = st.observation_running && ses.batch_size ? ses.batch_size - lightCount(st.session_images) : 0;
+  const short = left > 0 && s.frames_remaining !== null && s.frames_remaining !== undefined && s.frames_remaining < left;
+  const per = s.bytes_per_frame ? bytesText(s.bytes_per_frame) : null;
+  setText("sto-note", short ? `Not enough space for the ${left} light frames still to take.`
+    : !per ? "The estimate appears once a light frame has been saved."
+    : s.basis === "session" ? `Estimate: this session's average light frame, ${per} (all files saved per frame).`
+    : `Estimate: the newest saved light frame, ${per} (all files saved per frame).`);
+  note.classList.toggle("bad", short);
+  note.title = "Drive holding " + s.path;
 }
 
 // ---------------------------------------------------------------- status bar summary (wider screens)

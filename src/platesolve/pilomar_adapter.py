@@ -227,6 +227,20 @@ class PilomarAdapter:
             pass
         return out
 
+    def storage_folders(self) -> dict:
+        """Where pictures go, from folderhandler: the image root (the drive to measure, maybe USB), the
+        current session folder and its light folder. A key is missing when Pi-lomar can't say."""
+        out = {}
+        fh = self.g.get("FolderHandler")
+        for key in ("imageroot", "session", "light"):
+            try:
+                out[key] = Path(fh.GetPath(key))
+            except Exception:
+                pass
+        if "imageroot" not in out:
+            out["imageroot"] = self.data_root
+        return out
+
     def session_images(self) -> str | None:
         """Pi-lomar's image count for the current session ('light=12 dark=5'), or None."""
         try:

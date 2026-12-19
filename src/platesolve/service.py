@@ -16,7 +16,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import settings
+from . import settings, storage as storage_mod
 from .horizon import Horizon
 from .engine import astro
 from .engine.catalog import Catalog, Target
@@ -789,6 +789,24 @@ class PlateSolveService:
 
     # ------------------------------------------------------------------ status
 
+    def storage(self, max_age_s: float = 30.0) -> dict | None:
+        """The web page's Storage panel: disk space on the image drive, this session's size and how many
+        more light frames fit. Measured at most every max_age_s seconds (walking a session folder is
+        cheap but not free, and the page asks every second during an observation). Read-only."""
+        cached = getattr(self, "_storage_cache", None)
+        if cached and time.monotonic() - cached[0] < max_age_s:
+            return cached[1]
+        result = None
+        try:
+            f = self.adapter.storage_folders()
+            newest = self.newest_picture(max_age_s=4.0)
+            newest_light = newest if newest is not None and newest.parent.name == "light" else None
+            result = storage_mod.summary(f["imageroot"], f.get("session"), f.get("light"), newest_light)
+        except Exception as e:
+            result = {"error": str(e)}
+        self._storage_cache = (time.monotonic(), result)
+        return result
+
     def newest_picture(self, max_age_s: float = 0.0) -> Path | None:
         """Newest jpg in any campaign_*/session_*/<type>/ folder, skipping our own labelled and cleaned copies.
 
@@ -957,6 +975,7 @@ class PlateSolveService:
             out["menu"] = a.menu_options()
         except Exception:
             pass
+        out["storage"] = self.storage()
         newest = self.newest_picture(max_age_s=4.0)
         if newest is not None:
             try:
