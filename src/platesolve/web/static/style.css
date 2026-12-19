@@ -268,7 +268,7 @@ html.night .stop { color: var(--sky); }
 
 .obs-latest-empty { color: var(--ink-2); text-align: center; padding: 2rem 1rem; }
 
-/* Storage panel (Observe, under Calibration frames). */
+/* Storage panel (Tools, above Pi-lomar's output). */
 .sto-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; font-size: 1.15rem; font-weight: 600; }
 .sto-pct { color: var(--ink-2); font-weight: 600; }
 .sto-bar { height: .7rem; border-radius: 999px; background: var(--sky); border: 1px solid var(--line); overflow: hidden; }
@@ -322,10 +322,9 @@ html.night .stop { color: var(--sky); }
 @media (min-width: 900px) {
   .observe-view { max-width: none; width: min(100%, 1400px); align-items: start;
     grid-template-columns: minmax(0, 13fr) minmax(20rem, 7fr);
-    grid-template-rows: auto auto auto 1fr;
-    grid-template-areas: "image main" "image settings" "image cal" "image storage"; }
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas: "image main" "image settings" "image cal"; }
   .obs-main { grid-area: main; } .obs-settings { grid-area: settings; } .obs-cal { grid-area: cal; }
-  .obs-storage { grid-area: storage; }
   .obs-image { grid-area: image; position: sticky; top: calc(var(--sticky-top, 0px) + 1rem); align-content: start; }
   /* Whole picture at its own shape: never cropped or stretched; the frame hugs it. */
   .obs-latest img { width: auto; height: auto; max-width: 100%; margin-inline: auto; object-fit: contain;
@@ -387,7 +386,9 @@ html.night .stop { color: var(--sky); }
   .lightbox img { max-height: 80vh; }
 
   /* Tools: grouped menu beside Pi-lomar's output, which stays in view with its question box. */
-  .tools-view { grid-template-columns: minmax(0, 3fr) minmax(24rem, 2fr); align-items: start; column-gap: 1.5rem; }
+  .tools-view { grid-template-columns: minmax(0, 3fr) minmax(24rem, 2fr); align-items: start; column-gap: 1.5rem;
+    grid-template-rows: auto 1fr; grid-template-areas: "menu storage" "menu console"; }
+  .tools-menu { grid-area: menu; } .storage-card { grid-area: storage; } .console { grid-area: console; }
   .menu-list { grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
   .menu-buttons { grid-template-columns: minmax(0, 1fr); }
   .console { position: sticky; top: calc(var(--sticky-top, 0px) + 1rem); }

@@ -659,6 +659,8 @@ function showView(name) {
   for (const v of ["sky", "observe", "focus", "pictures", "tools"]) $("view-" + v).hidden = name !== v;
   if (status) render(status);
   if (name === "pictures") loadSessions();
+  // Opening Tools while Pi-lomar is asking: bring its answer box into view.
+  if (name === "tools" && !$("con-form").hidden) $("con-input").focus();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
