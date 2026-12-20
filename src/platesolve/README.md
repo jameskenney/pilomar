@@ -49,8 +49,9 @@ During an observation, about once a minute a copy of the newest light frame is p
 
 - A Tune against the tracking direction first takes up gear slack, so the camera stands still while the sky moves on: that is the correction. The camera thread waits that long (at most 20 s) so the next frame starts sharp.
 - A jump bigger than 0.25° (a bad solve, or a skipped gear tooth) is only corrected when the next solve agrees; nothing over 1° is ever corrected; above 80° altitude it does nothing.
+- **Tracking speed:** guiding also fits how fast the view drifts (from the last 15 minutes of solves) and adds that rate to the angles Pi-lomar's trajectory asks for, so the motors track at the corrected speed and stars stay round in longer frames. It starts after 4 solves over 4 minutes, changes smoothly, and is limited to 4°/h and 3° in total. The Observe tab shows the correction.
 - Every solve and Tune goes in `guide_log.csv` in the session folder, beside `light/`.
-- Settings (`pilomar.guiding` in the settings file): `interval_s` 60, `gain` 0.8, `min_px` 3, `confirm_deg` 0.25, `max_deg` 1.0, `max_pause_s` 20, `pause_pilomar_tracker` true, `solve_cpulimit_s` 20.
+- Settings (`pilomar.guiding` in the settings file): `interval_s` 60, `gain` 0.8, `min_px` 3, `confirm_deg` 0.25, `max_deg` 1.0, `max_pause_s` 20, `pause_pilomar_tracker` true, `solve_cpulimit_s` 20, `rate_correction` true, `rate_window_s` 900, `rate_min_points` 4, `rate_min_span_s` 240, `rate_smooth` 0.7, `rate_max_deg_per_h` 4, `rate_max_offset_deg` 3.
 
 ## Web page
 

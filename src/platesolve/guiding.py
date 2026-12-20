@@ -28,6 +28,15 @@ Safety: nothing happens above 80 degrees altitude (azimuth goes wild near the ze
 than confirm_deg (a bad solve, or a real skipped gear tooth) is only corrected when the next solve
 agrees; nothing larger than max_deg is ever corrected; any failure just skips that solve.
 
+Drift rate (rate_correction, on with guiding): Tunes between frames put the target back, but the
+stars still slide during each frame (18-19 Dec: about 1 arcsecond a second in altitude, so 13 s frames
+were trailed 1.5:1). So guiding also works out how fast the view drifts: for each solve, the error it
+would have had with no corrections = measured error + Tunes made so far + rate offset so far. A straight
+line through the last rate_window_s of those gives the drift rate, and that rate is added to the angles
+Pi-lomar's trajectory asks for (hook tracking_target, after the pointing model), so the motors themselves
+track at the corrected speed and stars stay round in longer frames. The offset is continuous (it never
+jumps), its rate is limited to rate_max_deg_per_h and its size to rate_max_offset_deg.
+
 Every solve is written to guide_log.csv in the session folder, beside light/ and dark/.
 """
 
@@ -59,6 +68,13 @@ DEFAULTS = {
     "max_pause_s": 20.0,     # Longest wait after a backward Tune.
     "pause_pilomar_tracker": True,  # Pause Pi-lomar's drift tracker while guiding.
     "solve_cpulimit_s": 20,  # Give up on a solve after this long (clouds).
+    "rate_correction": True, # Also correct the tracking speed from the measured drift (see the notes above).
+    "rate_window_s": 900,    # Fit the drift over the last this many seconds of solves...
+    "rate_min_points": 4,    # ...once there are at least this many...
+    "rate_min_span_s": 240,  # ...spread over at least this long.
+    "rate_smooth": 0.7,      # Share of the newly fitted rate taken each time.
+    "rate_max_deg_per_h": 4.0,
+    "rate_max_offset_deg": 3.0,
 }
 
 
@@ -139,6 +155,11 @@ class Guider:
         self.last: dict | None = None
         self.started_at: datetime | None = None
         self.csv_path: Path | None = None
+        self.history: list[tuple[float, float, float]] = []   # (epoch s, raw az, raw alt): error with no corrections.
+        self.rate = (0.0, 0.0)        # Drift rate fed into the trajectory, deg/s (az, alt).
+        self.rate_t0 = None           # Epoch seconds when that rate began...
+        self.rate_base = (0.0, 0.0)   # ...and the offset reached by then.
+        self.frame_totals = (0.0, 0.0)  # Tunes made before the frame being solved.
 
     # ------------------------------------------------------------ start and finish
 
@@ -199,8 +220,8 @@ class Guider:
             corr, self.pending = self.pending, None
         if corr is not None:
             self._apply(corr)
-            with self._lock:  # The next solve must measure a frame taken after the move.
-                self.next_solve = time.monotonic() + 0.1
+            with self._lock:  # The next solve must measure a frame taken after the move, and not before the interval.
+                self.next_solve = max(self.next_solve, time.monotonic() + 0.1)
             return
         if self.busy or time.monotonic() < self.next_solve:
             return
@@ -222,6 +243,7 @@ class Guider:
         with self._lock:
             self.busy = True
             self.next_solve = time.monotonic() + interval
+            self.frame_totals = (self.total_az, self.total_alt)
         threading.Thread(target=self._solve, args=(copy, Path(jpg).name, when),
                          name="platesolve-guide", daemon=True).start()
 
@@ -269,8 +291,11 @@ class Guider:
         with self._lock:
             self.solves += 1
             prev = self.previous_big
+        rate_note = self._update_rate(when, err.d_az_deg, err.d_alt_deg, err.sky_target_alt, g)
         corr, note, big = decide(err.d_az_deg, err.d_alt_deg, err.separation_deg, err.sky_target_alt,
                                  sol.scale_arcsec, g, prev)
+        if rate_note:
+            note = f"{note}; {rate_note}"
         with self._lock:
             self.previous_big = big
             if corr is not None and self.active:
@@ -283,7 +308,66 @@ class Guider:
                 "sep_deg": round(err.separation_deg, 5), "need_az_deg": round(err.d_az_deg, 5),
                 "need_alt_deg": round(err.d_alt_deg, 5), "target_alt_deg": round(err.sky_target_alt, 3),
                 "planned_az_deg": round(corr[0], 5) if corr else 0.0,
-                "planned_alt_deg": round(corr[1], 5) if corr else 0.0, "note": note}
+                "planned_alt_deg": round(corr[1], 5) if corr else 0.0,
+                "rate_az_deg_h": round(self.rate[0] * 3600, 4), "rate_alt_deg_h": round(self.rate[1] * 3600, 4),
+                "note": note}
+
+    # ------------------------------------------------------------ drift rate (feeds the trajectory)
+
+    def offset_at(self, t: float) -> tuple[float, float]:
+        """Rate offset (deg az, deg alt) to add to Pi-lomar's angles at epoch time t."""
+        with self._lock:
+            if self.rate_t0 is None:
+                return 0.0, 0.0
+            dt = t - self.rate_t0
+            return self.rate_base[0] + self.rate[0] * dt, self.rate_base[1] + self.rate[1] * dt
+
+    def _update_rate(self, when: datetime, need_az: float, need_alt: float, alt: float, g: dict) -> str:
+        if not g.get("rate_correction", True) or alt > MAX_ALT_DEG:
+            return ""
+        t = when.timestamp()
+        o_az, o_alt = self.offset_at(t)
+        c_az, c_alt = self.frame_totals
+        with self._lock:
+            self.history.append((t, need_az + c_az + o_az, need_alt + c_alt + o_alt))
+            win = float(g["rate_window_s"])
+            self.history = [h for h in self.history if h[0] >= t - win]
+            hist = list(self.history)
+        if len(hist) < int(g["rate_min_points"]) or hist[-1][0] - hist[0][0] < float(g["rate_min_span_s"]):
+            return ""
+        ts = [h[0] - hist[0][0] for h in hist]
+        fit = []
+        for k in (1, 2):
+            ys = [h[k] for h in hist]
+            n = len(ts); mt = sum(ts) / n; my = sum(ys) / n
+            sxx = sum((x - mt) ** 2 for x in ts)
+            fit.append(sum((x - mt) * (y - my) for x, y in zip(ts, ys)) / sxx if sxx > 0 else 0.0)
+        cap = float(g["rate_max_deg_per_h"]) / 3600.0
+        k = float(g["rate_smooth"])
+        with self._lock:
+            new = tuple(max(-cap, min(cap, r + k * (f - r))) for r, f in zip(self.rate, fit))
+            now = time.time()
+            if self.rate_t0 is None:
+                base = (0.0, 0.0)
+            else:
+                dt = now - self.rate_t0
+                base = (self.rate_base[0] + self.rate[0] * dt, self.rate_base[1] + self.rate[1] * dt)
+            lim = float(g["rate_max_offset_deg"])
+            if abs(base[0]) >= lim or abs(base[1]) >= lim:
+                new = (0.0 if abs(base[0]) >= lim else new[0], 0.0 if abs(base[1]) >= lim else new[1])
+            self.rate_base, self.rate_t0, self.rate = base, now, new
+        return f"drift rate az {new[0] * 3600:+.3f} alt {new[1] * 3600:+.3f} deg/h"
+
+    def rate_target(self, targetobj):
+        """What ExtendTrajectory should ask for angles: the target moved by the drift-rate offset while guiding."""
+        if not self.active or self.rate_t0 is None or targetobj is None:
+            return targetobj
+        try:
+            if targetobj.IsFixedPoint():
+                return targetobj
+        except Exception:
+            return targetobj
+        return _RateTracked(targetobj, self)
 
     # ------------------------------------------------------------ correcting (camera thread)
 
@@ -333,7 +417,7 @@ class Guider:
 
     FIELDS = ["utc", "file", "ra_deg", "dec_deg", "east_deg", "north_deg", "sep_deg", "need_az_deg",
               "need_alt_deg", "target_alt_deg", "planned_az_deg", "planned_alt_deg", "applied_az_steps",
-              "applied_alt_steps", "pause_s", "note"]
+              "applied_alt_steps", "pause_s", "rate_az_deg_h", "rate_alt_deg_h", "note"]
 
     def _write(self, row: dict) -> None:
         p = self.csv_path
@@ -357,4 +441,26 @@ class Guider:
                     "failed": self.failed, "corrections": self.corrections,
                     "total_az_deg": round(self.total_az, 4), "total_alt_deg": round(self.total_alt, 4),
                     "minutes": round(minutes, 1), "last": self.last,
+                    "rate_az_deg_h": round(self.rate[0] * 3600, 3), "rate_alt_deg_h": round(self.rate[1] * 3600, 3),
                     "log": str(self.csv_path) if self.csv_path else None}
+
+
+class _RateTracked:
+    """Pi-lomar's target object with AzAltDegrees() moved by the guiding drift rate; everything else passes through."""
+
+    def __init__(self, obj, guider: Guider):
+        self._obj = obj
+        self._guider = guider
+
+    def __getattr__(self, name):
+        return getattr(self._obj, name)
+
+    def AzAltDegrees(self, time=None, updatespeed=False):  # noqa: N802 (Pi-lomar's name)
+        az, alt = self._obj.AzAltDegrees(time=time, updatespeed=updatespeed)
+        try:
+            t = time.utc_datetime().timestamp() if time is not None else datetime.now(timezone.utc).timestamp()
+            d_az, d_alt = self._guider.offset_at(t)
+        except Exception as e:  # Never break tracking.
+            self._guider.log("platesolve: guiding rate error, using Pi-lomar's angles:", e, level="warning")
+            return az, alt
+        return (az + d_az) % 360.0, alt + d_alt

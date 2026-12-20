@@ -448,7 +448,8 @@ function guideLine(gd, running) {
   if (!gd.active) return running ? "Guiding is on but not running for this observation (see Pi-lomar's log)." : "Guiding starts with the next observation.";
   const last = gd.last;
   const off = last ? `Last check: off by ${fmt(last.sep_deg * 60, 1)}′ (${fmt(last.sep_px, 0)} px). ` : "Waiting for the first solve. ";
-  return off + `${gd.solves} solved, ${gd.failed} not solved, ${gd.corrections} corrections in ${fmt(gd.minutes, 0)} min.`;
+  const rate = (gd.rate_az_deg_h || gd.rate_alt_deg_h) ? ` Tracking speed corrected by ${fmt(gd.rate_az_deg_h, 2)}°/h azimuth, ${fmt(gd.rate_alt_deg_h, 2)}°/h altitude.` : "";
+  return off + `${gd.solves} solved, ${gd.failed} not solved, ${gd.corrections} corrections in ${fmt(gd.minutes, 0)} min.` + rate;
 }
 
 // Tools: Pi-lomar's main menu shown in groups. The numbers stay Pi-lomar's own (its menu order);

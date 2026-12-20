@@ -163,5 +163,62 @@ class GuiderTest(unittest.TestCase):
         self.assertTrue(self.g["Parameters"].UseTracking)
 
 
+class RateTest(unittest.TestCase):
+    """Drift-rate correction: fit the drift from the solves and add it to the trajectory's angles."""
+
+    def make(self):
+        from datetime import datetime, timezone
+        from platesolve.guiding import Guider
+
+        class A:
+            pass
+        g = Guider(A(), get_cfg=lambda: {}, make_solver=None, workdir=Path(tempfile.gettempdir()), log=lambda *a, **k: None)
+        g.active = True
+        return g, datetime, timezone
+
+    def test_steady_drift_is_measured(self):
+        g, datetime, timezone = self.make()
+        cfg = dict(DEFAULTS)
+        t0 = datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc).timestamp()
+        # The camera falls behind 0.8 deg/h in altitude; Tunes put back what was measured each time.
+        for i in range(8):
+            t = t0 + 60 * i
+            raw_alt = 0.8 / 3600 * (t - t0)
+            need = raw_alt - g.frame_totals[1] - g.offset_at(t)[1]
+            g._update_rate(datetime.fromtimestamp(t, timezone.utc), 0.0, need, 40.0, cfg)
+            g.frame_totals = (0.0, g.frame_totals[1] + need)  # As if the whole error was Tuned out.
+        self.assertAlmostEqual(g.rate[1] * 3600, 0.8, delta=0.08)
+        self.assertAlmostEqual(g.rate[0], 0.0, places=6)
+
+    def test_offset_is_continuous_and_capped(self):
+        g, datetime, timezone = self.make()
+        import time as _t
+        g.rate, g.rate_t0, g.rate_base = (0.0, 1e-4), _t.time() - 100, (0.0, 0.0)
+        before = g.offset_at(_t.time())[1]
+        cfg = dict(DEFAULTS)
+        g.history = [(_t.time() - 600 + 60 * i, 0.0, 3e-4 * 60 * i) for i in range(8)]
+        g._update_rate(datetime.now(timezone.utc), 0.0, 0.0, 40.0, cfg)
+        after = g.offset_at(_t.time())[1]
+        self.assertAlmostEqual(before, after, places=3)        # No jump when the rate changes.
+        self.assertLessEqual(abs(g.rate[1]) * 3600, cfg["rate_max_deg_per_h"] + 1e-9)
+
+    def test_target_wrapper_adds_the_offset(self):
+        g, datetime, timezone = self.make()
+        import time as _t
+        g.rate, g.rate_t0, g.rate_base = (0.0, 0.0), _t.time(), (0.02, -0.03)
+
+        class T:
+            def IsFixedPoint(self):
+                return False
+
+            def AzAltDegrees(self, time=None, updatespeed=False):
+                return 120.0, 40.0
+        az, alt = g.rate_target(T()).AzAltDegrees()
+        self.assertAlmostEqual(az, 120.02, places=6)
+        self.assertAlmostEqual(alt, 39.97, places=6)
+        g.active = False
+        self.assertEqual(g.rate_target(T()).AzAltDegrees(), (120.0, 40.0))
+
+
 if __name__ == "__main__":
     unittest.main()

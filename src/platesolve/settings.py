@@ -49,7 +49,9 @@ PILOMAR_DEFAULTS: dict = {
         # Plate-solve guiding (guiding.py): during an observation, solve a light frame about once a minute and
         # Tune the target back to the centre between frames. Off by default. See guiding.py for each setting.
         "guiding": {"enabled": False, "interval_s": 60, "gain": 0.8, "min_px": 3, "confirm_deg": 0.25,
-                    "max_deg": 1.0, "max_pause_s": 20, "pause_pilomar_tracker": True, "solve_cpulimit_s": 20},
+                    "max_deg": 1.0, "max_pause_s": 20, "pause_pilomar_tracker": True, "solve_cpulimit_s": 20,
+                    "rate_correction": True, "rate_window_s": 900, "rate_min_points": 4, "rate_min_span_s": 240,
+                    "rate_smooth": 0.7, "rate_max_deg_per_h": 4.0, "rate_max_offset_deg": 3.0},
     },
     "web": {
         # Off until switched on from Plate solve tools (or here).

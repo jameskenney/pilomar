@@ -619,7 +619,11 @@ def tracking_target(targetobj):
     if _service is None:
         return targetobj
     try:
-        return _service.tracking.target(targetobj)
+        targetobj = _service.tracking.target(targetobj)
+    except Exception:
+        pass
+    try:
+        return _service.guider.rate_target(targetobj)  # Guiding's drift-rate correction (guiding.py), while guiding runs.
     except Exception:
         return targetobj
 
