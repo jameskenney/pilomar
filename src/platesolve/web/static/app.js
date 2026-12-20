@@ -355,9 +355,10 @@ function renderObserve(st) {
     const path = encodeURIComponent(st.newest_picture);
     const img = $("obs-latest-img");
     // Phones and tablets: the 320 px thumbnail, as before. Desktop, only while Observe is on screen: the
-    // saved picture itself (served as-is, never changed), because the image is shown large there.
+    // 1600 px viewer copy, because the image is shown large there (the full 10-15 MB picture every frame
+    // crawled over Wi-Fi). The link still opens the saved picture itself.
     const big = wideScreen.matches && !$("view-observe").hidden;
-    const src = (big ? "/picture?path=" : "/thumb?path=") + path;
+    const src = (big ? "/view?path=" : "/thumb?path=") + path;
     const cur = img.dataset.src || "";
     // A new picture always loads; the same picture is only reloaded to go from thumbnail to full size.
     if (big ? cur !== src : !cur.endsWith("?path=" + path)) { img.src = src; img.dataset.src = src; }
@@ -449,7 +450,8 @@ function guideLine(gd, running) {
   const last = gd.last;
   const off = last ? `Last check: off by ${fmt(last.sep_deg * 60, 1)}′ (${fmt(last.sep_px, 0)} px). ` : "Waiting for the first solve. ";
   const rate = (gd.rate_az_deg_h || gd.rate_alt_deg_h) ? ` Tracking speed corrected by ${fmt(gd.rate_az_deg_h, 2)}°/h azimuth, ${fmt(gd.rate_alt_deg_h, 2)}°/h altitude.` : "";
-  return off + `${gd.solves} solved, ${gd.failed} not solved, ${gd.corrections} corrections in ${fmt(gd.minutes, 0)} min.` + rate;
+  const jumps = gd.jumps ? ` ${gd.jumps} sudden jump${gd.jumps === 1 ? "" : "s"}: the frames around ${gd.jumps === 1 ? "it are" : "them are"} listed in suspect_frames.txt.` : "";
+  return off + `${gd.solves} solved, ${gd.failed} not solved, ${gd.corrections} corrections in ${fmt(gd.minutes, 0)} min.` + rate + jumps;
 }
 
 // Tools: Pi-lomar's main menu shown in groups. The numbers stay Pi-lomar's own (its menu order);
@@ -618,9 +620,16 @@ async function loadSession(dir) {
 function openLightbox(i) {
   lbIndex = (i + lbList.length) % lbList.length;
   const p = lbList[lbIndex];
-  $("lb-img").src = "/picture?path=" + encodeURIComponent(p.path);
+  // A 1600 px copy loads quickly even over Wi-Fi; the full picture is one tap away.
+  $("lb-img").src = "/view?path=" + encodeURIComponent(p.path);
   $("lb-img").alt = p.name;
-  $("lb-meta").textContent = `${p.folder}/${p.name}, ${p.kb} KB, ${new Date(p.mtime * 1000).toLocaleString()}`;
+  $("lb-meta").textContent = `${p.folder}/${p.name}, ${p.kb} KB, ${new Date(p.mtime * 1000).toLocaleString()} · `;
+  const full = document.createElement("a");
+  full.href = "/picture?path=" + encodeURIComponent(p.path);
+  full.target = "_blank";
+  full.rel = "noopener";
+  full.textContent = "Full size";
+  $("lb-meta").appendChild(full);
   if (!$("lightbox").open) $("lightbox").showModal();
 }
 

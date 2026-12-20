@@ -1,11 +1,16 @@
 """Live focus meter: star width from a stream of short pictures, as one number to watch while turning the ring.
 
 How it measures
-    Each picture is searched for stars (bright spots well above the sky's noise). The 8 brightest that aren't
-    saturated are measured by their second moments: the spread of their light around its centre. A star
-    elongated by the sky turning (Pi-lomar doesn't track at its menu: up to 0.75 px a second on the 16mm lens,
-    2+ px on a 50mm) is long in one direction only, so the *narrow* direction is used. That width, expressed
-    like a FWHM in pixels, is the score: smaller is sharper. The median over the stars is shown.
+    Each picture is searched for stars (bright spots well above the sky's noise). Up to 8 of the brightest that
+    aren't saturated, from the middle of the picture when it has at least 3 (lenses are sharpest there), are
+    measured across the part of each star brighter than half its peak (its core, enlarged 4x
+    for sub-pixel precision): the shape of that patch gives a FWHM in pixels. Measuring only the core keeps
+    faint haloes out of the score: on the 135mm with the IR filter removed, infrared light forms a soft disc
+    around each sharp star, and measuring all the light read 19-21 px when the stars looked good (19 Dec).
+    A star far out of focus is a ring; its bright part is the ring itself, so the width still grows with
+    defocus. A star elongated by the sky turning (Pi-lomar doesn't track at its menu: up to 0.75 px a second
+    on the 16mm lens, 2+ px on a 50mm) is long in one direction only, so the *narrow* direction is used.
+    Smaller is sharper. The median over the stars is shown.
 
 Where the pictures come from
     1. Picamera2, keeping the camera open and streaming (about one reading a second). Pi-lomar takes its own
@@ -63,8 +68,14 @@ def _sky(gray: np.ndarray) -> tuple[float, float]:
     return bg, max(mad * 1.4826, 0.5)
 
 
-def star_width(patch: np.ndarray, noise: float) -> StarWidth | None:
-    """Width of the one star in `patch` from the second moments of its light above the local sky."""
+def star_width(patch: np.ndarray, noise: float, up: int = 4) -> StarWidth | None:
+    """Width of the one star in `patch`, measured across its core: the area brighter than half its peak.
+
+    The patch is enlarged `up` times (bilinear) so a sharp star's core, only a few pixels across, is
+    measured to a fraction of a pixel. For a round star the half-peak area is a disc of diameter FWHM, and a
+    filled disc of radius r has a spread (standard deviation) of r/2 along any line through it, so
+    FWHM = 4 x spread. The same holds along each axis of an elongated (trailed) star.
+    """
     edge = np.concatenate([patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]])
     f = patch - float(np.median(edge))
     mask = f > 3.0 * noise
@@ -80,13 +91,31 @@ def star_width(patch: np.ndarray, noise: float) -> StarWidth | None:
         return None
     ys, xs = np.indices(w.shape, dtype=np.float32)
     cx, cy = float((w * xs).sum() / total), float((w * ys).sum() / total)
-    dx, dy = xs - cx, ys - cy
-    cxx, cyy, cxy = (float((w * dx * dx).sum() / total), float((w * dy * dy).sum() / total),
-                     float((w * dx * dy).sum() / total))
+
+    big = cv2.resize(np.where(keep, f, 0.0).astype(np.float32), None, fx=up, fy=up,
+                     interpolation=cv2.INTER_LINEAR)
+    peak = float(big.max())
+    if peak <= 3.0 * noise:
+        return None
+    core = (big >= 0.5 * peak).astype(np.uint8)
+    nc, clabels = cv2.connectedComponents(core, connectivity=8)
+    top = np.unravel_index(np.argmax(big), big.shape)
+    core = clabels == clabels[top]
+    cyy_, cxx_ = np.nonzero(core)
+    if cxx_.size < 3:
+        return None
+    # Pixel centres of the enlarged picture, in original pixels (bilinear enlargement keeps the centres).
+    px = (cxx_.astype(np.float64) + 0.5) / up
+    py = (cyy_.astype(np.float64) + 0.5) / up
+    mx, my = px.mean(), py.mean()
+    dx, dy = px - mx, py - my
+    # Each enlarged pixel is 1/up wide: add its own spread (1/12 of its width squared) so tiny cores aren't
+    # read narrower than they are.
+    cell = (1.0 / up) ** 2 / 12.0
+    cxx, cyy, cxy = float((dx * dx).mean()) + cell, float((dy * dy).mean()) + cell, float((dx * dy).mean())
     half_trace, root = (cxx + cyy) / 2, math.sqrt(max(((cxx - cyy) / 2) ** 2 + cxy ** 2, 0.0))
     small, large = max(half_trace - root, 1e-6), max(half_trace + root, 1e-6)
-    to_fwhm = 2.3548  # sigma -> FWHM for a Gaussian star.
-    return StarWidth(cx, cy, to_fwhm * math.sqrt(small), to_fwhm * math.sqrt(large), total,
+    return StarWidth(cx, cy, 4.0 * math.sqrt(small), 4.0 * math.sqrt(large), total,
                      float(patch[peak_at]))
 
 
@@ -114,6 +143,16 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
             continue  # Cut off by the edge of the picture.
         cands.append((area, x, y, bw, bh))
     cands.sort(reverse=True)
+    # Prefer stars in the middle of the picture (the central half across and down): lenses are sharpest
+    # there, and an old 135mm's corner stars never get as small (or focus at quite the same point). Only if
+    # the middle has too few stars (a sparse field, a Bahtinov mask on one bright star) is the whole picture
+    # used. Within each group the brightest come first.
+    def central(c):
+        _area, x, y, bw, bh = c
+        return abs(x + bw / 2 - w / 2) < w / 4 and abs(y + bh / 2 - h / 2) < h / 4
+    mid = [c for c in cands if central(c)]
+    if len(mid) >= 3:
+        cands = mid + [c for c in cands if not central(c)]
     stars, skipped = [], 0
     for area, x, y, bw, bh in cands[:max_stars * 6]:
         pad = max(bw, bh) + 6
@@ -122,8 +161,12 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
         if gray[y0:y1, x0:x1].max() >= 0.95 * saturation:
             skipped += 1      # A clipped core makes a star look wider than it is.
             continue
-        # Measured on the median-filtered copy too, so a hot pixel beside a star can't take its place.
-        s = star_width(smooth[y0:y1, x0:x1], noise)
+        # Measured on the raw picture (the 3x3 median blurs a sharp star's core by ~20%), but with any pixel
+        # far brighter than its neighbours' median clipped, so a hot pixel in or beside a star can't take
+        # the place of its peak.
+        raw = gray[y0:y1, x0:x1]
+        med = smooth[y0:y1, x0:x1]
+        s = star_width(np.minimum(raw, med + 0.5 * np.abs(med - bg) + 3.0 * noise), noise)
         if s is None:
             continue
         s.x += x0
@@ -139,6 +182,9 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
         compact = [s for s in stars if s.width_px <= 1.6 * q + 0.5]
         if len(compact) >= 3:
             stars = compact
+    in_mid = [st for st in stars if abs(st.x - w / 2) < w / 4 and abs(st.y - h / 2) < h / 4]
+    if len(in_mid) >= 3:
+        stars = in_mid
     stars = stars[:max_stars]
     if len(stars) < 3:
         if skipped and not stars:
@@ -228,10 +274,18 @@ class FocusMeter:
         self.frame: bytes = b""          # The whole picture, for the page's live view.
         self.image: np.ndarray | None = None   # The latest picture itself, for enlarging any spot on request.
 
+    AGREE = 0.4  # A reading counts towards 'best' only within 40% of the reading before it.
+
     def add(self, r: Reading) -> dict:
         self.latest = r
+        prev = self.readings[-1] if self.readings else None
         self.readings.append(r.width_px)
-        if r.width_px is not None and (self.best is None or r.width_px < self.best):
+        # One odd picture (a hot pixel, a blink of noise, a passing plane) once set 'best so far' to 1.81 px
+        # while every other reading was about 8 px (19 Dec), and it stayed there all session. A real best
+        # is close to the reading before it: the ring only moves so far between pictures.
+        if (r.width_px is not None and prev is not None
+                and abs(r.width_px - prev) <= self.AGREE * prev
+                and (self.best is None or r.width_px < self.best)):
             self.best, self.best_n = r.width_px, len(self.readings)
         return self.state()
 
@@ -287,8 +341,9 @@ class FocusMeter:
         if s["width_px"] is None:
             return f"  [{s['n']:3d}] {s['bar']}  {s['note']}"
         arrow = {"better": "▼ better", "worse": "▲ worse ", "steady": "= steady"}[s["trend"]]
+        best = "best –" if s["best_px"] is None else f"best {s['best_px']:.2f} px (#{s['best_n']})"
         return (f"  [{s['n']:3d}] star width {s['width_px']:5.2f} px  {s['bar']}  {arrow}   "
-                f"best {s['best_px']:.2f} px (#{s['best_n']})  {s['stars']} stars")
+                f"{best}  {s['stars']} stars")
 
 
 # ---------------------------------------------------------------------- picture sources

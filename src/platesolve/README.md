@@ -26,7 +26,7 @@ The last option on Pi-lomar's main menu. Existing option numbers don't change.
 | 4 Startup alignment | Visits about 6 targets clear of your horizon mask and fits the mount's fixed errors (home offsets, base tilt, axes not square). Later GOTOs are corrected automatically. 10–25 minutes. |
 | 5 Measure gear slack (backlash) | Tune +2°, −2°, +2° on each axis with a solve after each. Point 30–60° up first. Centring keeps refining it afterwards. |
 | 6 Web page start/stop | Starts the web page and shows its address. |
-| 7 Live focus meter | Streams short pictures and shows the star width in pixels (smaller is sharper), better/worse, and the best so far, while you turn the focus ring. Enter stops it. Also on the web page's Focus tab, to watch from a phone at the telescope. Not during an observation (it needs the camera). |
+| 7 Live focus meter | Streams short pictures and shows the star width in pixels (smaller is sharper), better/worse, and the best so far, while you turn the focus ring. It measures the core of up to 8 stars near the middle of the picture (the part brighter than half the star's peak), so faint haloes don't count, and a single odd reading can't become the best. Enter stops it. Also on the web page's Focus tab, to watch from a phone at the telescope. Not during an observation (it needs the camera). |
 | 8 Settings and status | Position, target, pointing model, horizon mask, settings file; then auto-centre after GOTO on/off, keep centred (guiding) on/off and the optional GPS. |
 
 Plate-solve pictures use Pi-lomar's camera with their own exposure, separate from Pi-lomar's exposure setting (main menu 6), so the photos can use whatever suits the target: a planet at 0.5 s, say, while the solver still sees enough stars. The default follows the lens chosen in Camera tools → Choose lens:
@@ -51,7 +51,8 @@ During an observation, about once a minute a copy of the newest light frame is p
 - A jump bigger than 0.25° (a bad solve, or a skipped gear tooth) is only corrected when the next solve agrees; nothing over 1° is ever corrected; above 80° altitude it does nothing.
 - **Tracking speed:** guiding also fits how fast the view drifts (from the last 15 minutes of solves) and adds that rate to the angles Pi-lomar's trajectory asks for, so the motors track at the corrected speed and stars stay round in longer frames. It starts after 4 solves over 4 minutes, changes smoothly, and is limited to 4°/h and 3° in total. The Observe tab shows the correction.
 - Every solve and Tune goes in `guide_log.csv` in the session folder, beside `light/`.
-- Settings (`pilomar.guiding` in the settings file): `interval_s` 60, `gain` 0.8, `min_px` 3, `confirm_deg` 0.25, `max_deg` 1.0, `max_pause_s` 20, `pause_pilomar_tracker` true, `solve_cpulimit_s` 20, `rate_correction` true, `rate_window_s` 900, `rate_min_points` 4, `rate_min_span_s` 240, `rate_smooth` 0.7, `rate_max_deg_per_h` 4, `rate_max_offset_deg` 3.
+- Sudden jumps (a step bigger than `jump_deg` between solves) are kept out of the drift-rate fit, and the frames saved since the previous solve are listed in `suspect_frames.txt` beside the log, so stacking can leave them out. When a Tune was made, the log's `landed_az_pct` and `landed_alt_pct` show how much of it really happened (a warning when under `short_tune_pct`).
+- Settings (`pilomar.guiding` in the settings file): `interval_s` 60, `gain` 0.8, `min_px` 3, `confirm_deg` 0.25, `max_deg` 1.0, `max_pause_s` 20, `pause_pilomar_tracker` true, `solve_cpulimit_s` 20, `rate_correction` true, `rate_window_s` 900, `rate_min_points` 4, `rate_min_span_s` 240, `rate_smooth` 0.7, `rate_max_deg_per_h` 4, `rate_max_offset_deg` 3, `jump_deg` 0.06, `short_tune_pct` 50.
 
 ## Web page
 

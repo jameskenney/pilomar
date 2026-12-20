@@ -180,6 +180,20 @@ class WebTest(unittest.TestCase):
             self.assertEqual(self.get("/picture?path=" + urllib.request.quote(bad))[0], 404, bad)
         self.assertEqual(json.loads(self.get("/api/session?dir=..")[2]), [])
 
+    def test_viewer_gets_a_1600px_copy(self):
+        self.service.goto(name="37.95 89.264", centre=False)
+        import cv2
+        import numpy as np
+        jpg, _ = self.service.adapter.capture(1, 8)
+        rng = np.random.default_rng(1)
+        cv2.imwrite(str(jpg), rng.integers(0, 255, (3040, 4056, 3), dtype=np.uint8))   # A full-size HQ frame.
+        rel = str(jpg.relative_to(self.service.adapter.data_root))
+        code, _, data = self.get("/view?path=" + rel)
+        self.assertEqual(code, 200)
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(max(img.shape[:2]), 1600)
+        self.assertEqual(self.get("/view?path=" + urllib.request.quote("../secret.jpg"))[0], 404)
+
     def test_observation_keys(self):
         code, body = self.post("key", {"key": "p"})
         self.assertEqual(code, 409)

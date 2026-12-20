@@ -37,6 +37,17 @@ Pi-lomar's trajectory asks for (hook tracking_target, after the pointing model),
 track at the corrected speed and stars stay round in longer frames. The offset is continuous (it never
 jumps), its rate is limited to rate_max_deg_per_h and its size to rate_max_offset_deg.
 
+Jumps and short Tunes (19 Dec, Rosette at 30 s): twice in one night the view suddenly jumped (0.09 deg in
+azimuth, then 0.36 deg in altitude) between two solves, and some Tunes moved the camera less than asked.
+The drift-rate fit assumes every Tune landed in full, so both looked like sky drift and pushed the rate
+the wrong way. Now each solve's error-with-no-corrections is compared with where the fitted drift said it
+should be. A difference of more than jump_deg on either axis is treated as a step, not drift: it's taken
+out of the earlier history (so the fit carries on from the new level), noted in the log, and the light
+frames saved since the previous solve are listed in suspect_frames.txt (one of them caught the jump
+mid-exposure; stacking can leave them out). When a Tune was made since the previous solve, the share of
+it that really happened is logged as landed_az_pct / landed_alt_pct, with a warning when under
+short_tune_pct.
+
 Every solve is written to guide_log.csv in the session folder, beside light/ and dark/.
 """
 
@@ -75,6 +86,8 @@ DEFAULTS = {
     "rate_smooth": 0.7,      # Share of the newly fitted rate taken each time.
     "rate_max_deg_per_h": 4.0,
     "rate_max_offset_deg": 3.0,
+    "jump_deg": 0.06,        # A step this big between solves (either axis) is a jump, not drift.
+    "short_tune_pct": 50.0,  # Warn when a Tune of at least 0.05 deg moved the camera less than this share.
 }
 
 
@@ -160,6 +173,12 @@ class Guider:
         self.rate_t0 = None           # Epoch seconds when that rate began...
         self.rate_base = (0.0, 0.0)   # ...and the offset reached by then.
         self.frame_totals = (0.0, 0.0)  # Tunes made before the frame being solved.
+        self.prev_totals = (0.0, 0.0)   # ...and before the frame of the previous solve.
+        self.fit = (0.0, 0.0)           # Latest straight-line drift fitted to the history, deg/s.
+        self.frames: list[str] = []     # Light frames saved since the last solve started.
+        self.frames_for_solve: list[str] = []
+        self.jumps = 0
+        self.landed = (None, None)      # Share of the last Tune that happened, per axis (percent).
 
     # ------------------------------------------------------------ start and finish
 
@@ -216,7 +235,14 @@ class Guider:
         """A light frame has just been saved. Runs in Pi-lomar's camera thread: the next frame waits for this."""
         if not self.active:
             return
+        try:
+            jpg_name = self.adapter.last_light()[0]
+        except Exception:
+            jpg_name = None
         with self._lock:
+            if jpg_name:
+                self.frames.append(Path(jpg_name).name)
+                del self.frames[:-200]
             corr, self.pending = self.pending, None
         if corr is not None:
             self._apply(corr)
@@ -243,7 +269,9 @@ class Guider:
         with self._lock:
             self.busy = True
             self.next_solve = time.monotonic() + interval
+            self.prev_totals = self.frame_totals
             self.frame_totals = (self.total_az, self.total_alt)
+            self.frames_for_solve, self.frames = self.frames, []
         threading.Thread(target=self._solve, args=(copy, Path(jpg).name, when),
                          name="platesolve-guide", daemon=True).start()
 
@@ -310,6 +338,8 @@ class Guider:
                 "planned_az_deg": round(corr[0], 5) if corr else 0.0,
                 "planned_alt_deg": round(corr[1], 5) if corr else 0.0,
                 "rate_az_deg_h": round(self.rate[0] * 3600, 4), "rate_alt_deg_h": round(self.rate[1] * 3600, 4),
+                "landed_az_pct": "" if self.landed[0] is None else round(self.landed[0]),
+                "landed_alt_pct": "" if self.landed[1] is None else round(self.landed[1]),
                 "note": note}
 
     # ------------------------------------------------------------ drift rate (feeds the trajectory)
@@ -328,13 +358,41 @@ class Guider:
         t = when.timestamp()
         o_az, o_alt = self.offset_at(t)
         c_az, c_alt = self.frame_totals
+        raw = (need_az + c_az + o_az, need_alt + c_alt + o_alt)
+        notes = []
         with self._lock:
-            self.history.append((t, need_az + c_az + o_az, need_alt + c_alt + o_alt))
+            self.landed = (None, None)
+            if self.history:
+                # Where the drift fitted so far says this solve should be. A Tune that didn't fully happen,
+                # or a sudden jump, shows up as the difference.
+                t1, a1, b1 = self.history[-1]
+                step = (raw[0] - (a1 + self.fit[0] * (t - t1)), raw[1] - (b1 + self.fit[1] * (t - t1)))
+                tuned = (c_az - self.prev_totals[0], c_alt - self.prev_totals[1])
+                landed = []
+                for d, st in zip(tuned, step):
+                    # Tune +d moves the camera +d, so the error falls by d; raw = error + Tunes stays put.
+                    # If only part of it happened, raw rises by the missing part.
+                    landed.append(100.0 * (1.0 - st / d) if abs(d) >= 0.05 else None)   # Smaller: noise.
+                self.landed = (landed[0], landed[1])
+                short = [ax for ax, pct in zip(("azimuth", "altitude"), landed)
+                         if pct is not None and pct < float(g["short_tune_pct"])]
+                if short:
+                    notes.append(" and ".join(short) + " Tune came up short ("
+                                 + ", ".join(f"{pct:.0f}%" for pct in landed if pct is not None) + " landed)")
+                jump = float(g["jump_deg"])
+                if abs(step[0]) > jump or abs(step[1]) > jump:
+                    # A step, not drift: shift the earlier history so the fit carries on from the new level.
+                    self.history = [(ht, ha + step[0], hb + step[1]) for ht, ha, hb in self.history]
+                    self.jumps += 1
+                    suspects = list(self.frames_for_solve)
+                    notes.append(f"jump az {step[0]:+.3f} alt {step[1]:+.3f} deg: {len(suspects)} frame(s) suspect")
+                    self._suspect(suspects, step)
+            self.history.append((t, raw[0], raw[1]))
             win = float(g["rate_window_s"])
             self.history = [h for h in self.history if h[0] >= t - win]
             hist = list(self.history)
         if len(hist) < int(g["rate_min_points"]) or hist[-1][0] - hist[0][0] < float(g["rate_min_span_s"]):
-            return ""
+            return "; ".join(notes)
         ts = [h[0] - hist[0][0] for h in hist]
         fit = []
         for k in (1, 2):
@@ -356,7 +414,21 @@ class Guider:
             if abs(base[0]) >= lim or abs(base[1]) >= lim:
                 new = (0.0 if abs(base[0]) >= lim else new[0], 0.0 if abs(base[1]) >= lim else new[1])
             self.rate_base, self.rate_t0, self.rate = base, now, new
-        return f"drift rate az {new[0] * 3600:+.3f} alt {new[1] * 3600:+.3f} deg/h"
+            self.fit = (fit[0], fit[1])
+        notes.append(f"drift rate az {new[0] * 3600:+.3f} alt {new[1] * 3600:+.3f} deg/h")
+        return "; ".join(notes)
+
+    def _suspect(self, names: list[str], step: tuple[float, float]) -> None:
+        """List frames that may hold a jump in suspect_frames.txt beside guide_log.csv (called with the lock held)."""
+        p = self.csv_path
+        if p is None or not names:
+            return
+        try:
+            with (p.parent / "suspect_frames.txt").open("a") as fh:
+                for n in names:
+                    fh.write(f"{n}\tjump az {step[0]:+.3f} alt {step[1]:+.3f} deg\n")
+        except OSError:
+            pass
 
     def rate_target(self, targetobj):
         """What ExtendTrajectory should ask for angles: the target moved by the drift-rate offset while guiding."""
@@ -417,7 +489,8 @@ class Guider:
 
     FIELDS = ["utc", "file", "ra_deg", "dec_deg", "east_deg", "north_deg", "sep_deg", "need_az_deg",
               "need_alt_deg", "target_alt_deg", "planned_az_deg", "planned_alt_deg", "applied_az_steps",
-              "applied_alt_steps", "pause_s", "rate_az_deg_h", "rate_alt_deg_h", "note"]
+              "applied_alt_steps", "pause_s", "rate_az_deg_h", "rate_alt_deg_h", "landed_az_pct",
+              "landed_alt_pct", "note"]
 
     def _write(self, row: dict) -> None:
         p = self.csv_path
@@ -442,6 +515,7 @@ class Guider:
                     "total_az_deg": round(self.total_az, 4), "total_alt_deg": round(self.total_alt, 4),
                     "minutes": round(minutes, 1), "last": self.last,
                     "rate_az_deg_h": round(self.rate[0] * 3600, 3), "rate_alt_deg_h": round(self.rate[1] * 3600, 3),
+                    "jumps": self.jumps,
                     "log": str(self.csv_path) if self.csv_path else None}
 
 

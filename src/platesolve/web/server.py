@@ -231,12 +231,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, self._pictures())
             if path == "/api/session":
                 return self._json(200, self._session(q.get("dir", [""])[0]))
-            if path in ("/picture", "/thumb"):
+            if path in ("/picture", "/thumb", "/view"):
                 p = self._safe_image(q.get("path", [None])[0])
                 if p is None:
                     return self._error(404, "picture not found")
                 if path == "/thumb":
                     p = self._thumbnail(p)
+                elif path == "/view":
+                    p = self._view_copy(p)
                 return self._file(p, IMAGE_TYPES.get(p.suffix.lower()), cache="max-age=3600")
             if path == "/focus-star.jpg":
                 meter = s.focus_meter
@@ -417,6 +419,43 @@ class _Handler(BaseHTTPRequestHandler):
         files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
         return [{"path": str(f.relative_to(root)), "name": f.name, "folder": f.parent.name,
                  "kb": round(f.stat().st_size / 1024), "mtime": f.stat().st_mtime} for f in files[:500]]
+
+    VIEW_PX = 1600      # Long side of the copy the picture viewer shows.
+    VIEW_KEEP = 150     # Newest viewer copies kept on the card (about 0.5 MB each).
+
+    def _view_copy(self, p: Path) -> Path:
+        """1600 px copy for the picture viewer, made once and kept in data/platesolve/views.
+
+        A full frame is 10-15 MB, which crawled over the Pi's Wi-Fi (19 Dec); this copy is about 0.5 MB and
+        still shows trailing, haloes and focus clearly. The viewer links to the full picture as well. Only
+        the newest VIEW_KEEP copies are kept, so the card doesn't fill up.
+        """
+        cache = Path(self.app.service.cfg["data_dir"]) / "views"
+        root = self.app.service.adapter.data_root.resolve()
+        out = cache / str(p.relative_to(root)).replace("/", "__")
+        try:
+            if out.exists() and out.stat().st_mtime >= p.stat().st_mtime:
+                return out
+            import cv2
+            img = cv2.imread(str(p))
+            if img is None:
+                return p
+            h, w = img.shape[:2]
+            scale = float(self.VIEW_PX) / max(h, w)
+            if scale >= 1:
+                return p
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            cache.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(out), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            old = sorted(cache.glob("*"), key=lambda f: f.stat().st_mtime)[:-self.VIEW_KEEP]
+            for f in old:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            return out
+        except Exception:
+            return p  # No OpenCV or unreadable: serve the full picture.
 
     def _thumbnail(self, p: Path) -> Path:
         """320 px copy, made once and kept in data/platesolve/thumbs."""

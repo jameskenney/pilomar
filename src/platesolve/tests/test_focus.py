@@ -116,6 +116,46 @@ class MeasureTest(unittest.TestCase):
             self.assertTrue(fm.crop_at(img, x, y, 64, 4).startswith(b"\xff\xd8"))
 
 
+class HaloTest(unittest.TestCase):
+    """135mm with the IR filter removed (19 Dec): a sharp core inside a soft infrared disc."""
+
+    def halo_field(self, sigma=1.5, disc_r=9.0, disc_frac=0.25, ring=False, seed=5):
+        rng = np.random.default_rng(seed)
+        h, w = 400, 600
+        img = np.full((h, w), 20.0) + rng.normal(0, 2.0, (h, w))
+        ys, xs = np.mgrid[0:h, 0:w]
+        for i in range(20):
+            cx, cy = rng.uniform(40, w - 40), rng.uniform(40, h - 40)
+            amp = 120.0 * (0.6 + 0.4 * (i % 3) / 2)
+            r = np.hypot(xs - cx, ys - cy)
+            if ring:   # Far out of focus: a doughnut.
+                img += amp * 0.5 * np.exp(-((r - disc_r) ** 2) / (2 * 1.5 ** 2))
+            else:
+                img += amp * np.exp(-r ** 2 / (2 * sigma ** 2))
+                img += amp * disc_frac / (1 + np.exp(np.clip((r - disc_r) / 0.8, -50, 50)))   # Soft-edged disc.
+        img = np.clip(img, 0, 255).astype(np.uint8)
+        return np.dstack([img, img, img])
+
+    def test_halo_doesnt_inflate_the_width(self):
+        r = fm.measure(self.halo_field())
+        self.assertIsNotNone(r.width_px)
+        # The disc lifts the core a little (half of a higher peak), but nowhere near the disc's 18 px.
+        self.assertLess(r.width_px, 1.5 * FWHM * 1.5)
+        no_halo = fm.measure(self.halo_field(disc_frac=0.0)).width_px
+        self.assertLess(r.width_px, 1.5 * no_halo)
+
+    def test_middle_stars_are_preferred(self):
+        img = field(1.4, n=40, size=(600, 800))
+        r = fm.measure(img)
+        self.assertTrue(all(abs(st.x - 400) < 200 and abs(st.y - 300) < 150 for st in r.stars))
+
+    def test_ring_reads_wider_than_a_focused_star(self):
+        focused = fm.measure(self.halo_field()).width_px
+        ring = fm.measure(self.halo_field(ring=True)).width_px
+        self.assertIsNotNone(ring)
+        self.assertGreater(ring, 3 * focused)
+
+
 class MeterTest(unittest.TestCase):
     def reading(self, w):
         return fm.Reading(w, [fm.StarWidth(0, 0, w or 0, w or 0, 1, 1)] if w else [])
@@ -138,6 +178,12 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(fm.bar(15.0), "░" * 20)
         m.add(self.reading(None))
         self.assertIn("no", m.line() + "no")  # A reading with no stars prints its note, no crash.
+
+    def test_one_odd_reading_is_not_the_best(self):
+        m = fm.FocusMeter("test")
+        for w in (8.4, 8.1, 1.81, 8.0, 7.6, 7.2):   # 19 Dec: one fluke 1.81 px among ~8 px readings.
+            st = m.add(self.reading(w))
+        self.assertEqual((st["best_px"], st["best_n"]), (7.2, 6))
 
     def test_shown_width_is_the_median_of_three(self):
         m = fm.FocusMeter("test")
