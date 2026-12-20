@@ -256,11 +256,10 @@ function renderFocus(f) {
   if (!f) { $("f-info").textContent = why; return; }
   const shown = f.smooth_px !== undefined ? f.smooth_px : f.width_px;
   $("f-width").textContent = shown === null ? "–" : fmt(shown, 2);
-  const words = { better: "▼ Getting sharper. Keep going.", worse: "▲ Getting softer. Turn back.",
-                  steady: "Holding steady." };
-  $("f-trend").textContent = f.width_px === null ? (f.note || "Waiting for stars…")
-    : (running ? words[f.trend] : "Stopped.");
-  $("f-trend").className = "focus-trend " + (f.width_px === null ? "" : f.trend);
+  // The meter says what to do next: keep going, turn back, you passed best focus, or let go and wait
+  // (stars smeared by a hand on the lens, or the followed stars lost).
+  $("f-trend").textContent = running ? (f.guide || "Waiting for stars…") : "Stopped.";
+  $("f-trend").className = "focus-trend " + (running ? (f.guide_kind || "") : "");
   $("f-fill").style.width = (focusFill(f.width_px) * 100).toFixed(1) + "%";
   const mark = $("f-best-mark");
   mark.hidden = f.best_px === null;

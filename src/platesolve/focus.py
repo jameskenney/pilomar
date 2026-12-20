@@ -273,13 +273,69 @@ class FocusMeter:
         self.crop: bytes = b""
         self.frame: bytes = b""          # The whole picture, for the page's live view.
         self.image: np.ndarray | None = None   # The latest picture itself, for enlarging any spot on request.
+        self.locked: list[tuple[float, float]] = []   # The stars being followed, where last seen.
+        self.status = "ok"         # 'ok', 'moving' (stars smeared or jumped) or 'lost' (followed stars gone).
+        self.misses = 0            # Pictures in a row the followed stars weren't found.
+        self.passed_at: int = 0    # Reading number when 'passed best focus' was last shown.
 
-    AGREE = 0.4  # A reading counts towards 'best' only within 40% of the reading before it.
+    AGREE = 0.4      # A reading counts towards 'best' only within 40% of the reading before it.
+    MATCH_PX = 15.0  # A followed star is found again within this distance of where it was (after the shift).
+    SMEAR = 1.6      # Stars this many times longer than wide: the camera moved during the picture.
+    BUMP_PX = 8.0    # The whole view shifting this far between pictures: the telescope was knocked.
+    PASSED = 0.15    # Width up 15% from its lowest after falling 15% to it: best focus was passed.
+
+    def _follow(self, r: Reading) -> tuple[str, float | None]:
+        """Find the followed stars in this picture: ('ok', their median width), or ('moving'/'lost', None).
+
+        Following the same stars picture after picture means the rating always compares like with like: a
+        different set of stars (brighter, dimmer, nearer the edge) would change the number with the ring
+        untouched. Readings with fewer than 3 stars are taken as they are.
+        """
+        if r.width_px is None:     # No stars at all: recorded as a gap (the page says so).
+            return "ok", None
+        if len(r.stars) < 3:      # Too few to follow (a single bright star with a mask): take it as it is.
+            return "ok", r.width_px
+        elong = float(np.median([st.length_px / max(st.width_px, 1e-6) for st in r.stars]))
+        if elong > self.SMEAR:
+            return "moving", None
+        if not self.locked:
+            self.locked = [(st.x, st.y) for st in r.stars]
+            return "ok", r.width_px
+        # The whole view may creep a little (tracking, a slight nudge): estimate that shift from each followed
+        # star's nearest neighbour, then match within MATCH_PX of the shifted positions.
+        pts = np.array([(st.x, st.y) for st in r.stars])
+        near = [pts[np.argmin(np.hypot(*(pts - np.array(p)).T))] - np.array(p) for p in self.locked]
+        shift = np.median(np.array(near), axis=0)
+        found, moved = [], []
+        for p in self.locked:
+            q = np.array(p) + shift
+            d = np.hypot(*(pts - q).T)
+            i = int(np.argmin(d))
+            if d[i] <= self.MATCH_PX:
+                found.append(r.stars[i])
+                moved.append((r.stars[i].x, r.stars[i].y))
+        if len(found) < max(3, len(self.locked) // 2):
+            self.misses += 1
+            if self.misses >= 2:         # Gone for good (drifted off, clouds): follow whatever is there now.
+                self.locked, self.misses = [(st.x, st.y) for st in r.stars], 0
+            return "lost", None
+        self.misses = 0
+        if float(np.hypot(*shift)) > self.BUMP_PX:
+            self.locked = moved
+            return "moving", None
+        self.locked = moved
+        return "ok", float(np.median([st.width_px for st in found]))
 
     def add(self, r: Reading) -> dict:
         self.latest = r
+        self.status, width = self._follow(r)
+        if self.status != "ok":
+            # Not counted: a smeared or bumped picture reads wide, and other stars aren't comparable.
+            return self.state()
         prev = self.readings[-1] if self.readings else None
-        self.readings.append(r.width_px)
+        self.readings.append(width)
+        r = Reading(width, r.stars, r.background, r.noise, r.saturated_skipped, r.note)
+        self.latest = r
         # One odd picture (a hot pixel, a blink of noise, a passing plane) once set 'best so far' to 1.81 px
         # while every other reading was about 8 px (19 Dec), and it stayed there all session. A real best
         # is close to the reading before it: the ring only moves so far between pictures.
@@ -316,9 +372,53 @@ class FocusMeter:
             return None
         return float(np.median(vals))
 
+    def passed_best(self) -> bool:
+        """True when the width fell to a low point and has since risen clearly: the ring went past best focus.
+
+        The camera can't see how far the ring turned, only how the width changes from picture to picture.
+        Turning through focus, the width falls, levels off, then rises: that turn from falling to rising is
+        best focus. Medians of 3 readings are compared, so one noisy picture can't trigger it.
+        """
+        vals = [v for v in self.readings if v is not None]
+        if len(vals) < 6:
+            return False
+        med = [float(np.median(vals[i - 2:i + 1])) for i in range(2, len(vals))]
+        low = int(np.argmin(med))
+        if low == len(med) - 1 or low < 1:
+            return False
+        before = max(med[:low])
+        return (med[-1] >= med[low] * (1 + self.PASSED) and before >= med[low] * (1 + self.PASSED)
+                and len(med) - 1 - low >= 2)
+
+    def guide(self) -> tuple[str, str]:
+        """What to do next, in words, and a kind for colouring: ('...', 'better'|'worse'|'steady'|'passed'|'wait')."""
+        if self.status == "moving":
+            return "Camera moving: let go of the lens and wait.", "wait"
+        if self.status == "lost":
+            return "Looking for stars to follow: hold still.", "wait"
+        r = self.latest
+        if r is None or r.width_px is None:
+            return (r.note if r is not None and r.note else "Waiting for stars…"), "wait"
+        if len(self.readings) < 3:
+            return "Measuring… turn the focus ring slowly.", "steady"
+        if self.passed_best():
+            best = min(v for v in self.readings if v is not None)
+            return f"You passed best focus ({best:.1f} px). Turn back a little.", "passed"
+        t = self.trend()
+        sm = self.smooth()
+        if t == "steady" and self.best is not None and sm is not None and sm <= self.best * 1.08:
+            return "At best focus. Leave it here.", "steady"
+        return {"better": ("▼ Getting sharper. Keep going.", "better"),
+                "worse": ("▲ Getting softer. Turn back.", "worse"),
+                "steady": ("Holding steady.", "steady")}[t]
+
     def state(self) -> dict:
         r = self.latest
+        guide, kind = self.guide()
         return {
+            "status": self.status,
+            "guide": guide,
+            "guide_kind": kind,
             "n": len(self.readings),
             "width_px": None if r is None else r.width_px,
             "smooth_px": self.smooth(),
@@ -338,9 +438,13 @@ class FocusMeter:
     def line(self) -> str:
         """One line for Pi-lomar's terminal."""
         s = self.state()
+        if s["guide_kind"] == "wait":
+            return f"  [{s['n']:3d}] {s['guide']}"
         if s["width_px"] is None:
             return f"  [{s['n']:3d}] {s['bar']}  {s['note']}"
         arrow = {"better": "▼ better", "worse": "▲ worse ", "steady": "= steady"}[s["trend"]]
+        if s["guide_kind"] == "passed":
+            arrow = "◆ passed best focus: turn back a little"
         best = "best –" if s["best_px"] is None else f"best {s['best_px']:.2f} px (#{s['best_n']})"
         return (f"  [{s['n']:3d}] star width {s['width_px']:5.2f} px  {s['bar']}  {arrow}   "
                 f"{best}  {s['stars']} stars")

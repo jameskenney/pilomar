@@ -188,6 +188,8 @@ html.night .stop { color: var(--sky); }
 .focus-trend { font-size: 1.25rem; font-weight: 600; min-height: 1.8rem; }
 .focus-trend.better { color: var(--target); }
 .focus-trend.worse { color: var(--sun); }
+.focus-trend.passed { color: var(--sun); }
+.focus-trend.wait { color: var(--muted, #9aa4b2); font-style: italic; }
 .focus-bar { position: relative; height: 1.1rem; border-radius: 999px; background: var(--sky-2); border: 1px solid var(--line); overflow: hidden; }
 .focus-fill { height: 100%; width: 0; background: var(--brass); transition: width .3s ease-out; }
 .focus-best-mark { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px; background: var(--ink); }

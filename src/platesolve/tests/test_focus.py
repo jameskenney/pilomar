@@ -195,6 +195,55 @@ class MeterTest(unittest.TestCase):
         self.assertIsNone(st["smooth_px"])  # No stars in the latest picture: say so rather than show old news.
 
 
+class GuideTest(unittest.TestCase):
+    """What the meter tells you to do: keep going, turn back, passed best, or let go and wait."""
+
+    def stars(self, w, shift=(0.0, 0.0), elong=1.0, n=6):
+        return [fm.StarWidth(100 + 40 * i + shift[0], 200 + 25 * (i % 3) + shift[1], w, w * elong, 1, 1)
+                for i in range(n)]
+
+    def add(self, m, w, **k):
+        return m.add(fm.Reading(w, self.stars(w, **k)))
+
+    def test_passing_best_focus_says_turn_back(self):
+        m = fm.FocusMeter("test")
+        for w in (9, 8, 7, 6, 5, 4.2, 4.0, 4.1, 4.6, 5.2, 5.9):   # Down through focus and out the other side.
+            st = self.add(m, w)
+        self.assertEqual(st["guide_kind"], "passed")
+        self.assertIn("passed best focus (4.0 px)", st["guide"])
+
+    def test_noise_at_focus_is_not_passing(self):
+        m = fm.FocusMeter("test")
+        for w in (9, 8, 7, 6, 5, 4.2, 4.0, 4.3, 4.1, 4.2, 4.0):
+            st = self.add(m, w)
+        self.assertNotEqual(st["guide_kind"], "passed")
+
+    def test_smeared_stars_say_let_go(self):
+        m = fm.FocusMeter("test")
+        for w in (6, 5.5, 5):
+            self.add(m, w)
+        st = self.add(m, 9.0, elong=2.5)        # A hand on the lens: stars smeared, and wider.
+        self.assertEqual(st["status"], "moving")
+        self.assertIn("let go", st["guide"])
+        self.assertEqual(st["n"], 3)             # Not counted.
+        self.assertEqual(self.add(m, 4.8)["status"], "ok")
+
+    def test_knock_says_let_go(self):
+        m = fm.FocusMeter("test")
+        for w in (6, 5.5, 5):
+            self.add(m, w)
+        self.assertEqual(self.add(m, 5.0, shift=(12, 0))["status"], "moving")
+
+    def test_lost_stars_then_follows_new_ones(self):
+        m = fm.FocusMeter("test")
+        for w in (6, 5.5):
+            self.add(m, w)
+        other = [fm.StarWidth(900 + 30 * i, 700, 5, 5, 1, 1) for i in range(5)]
+        self.assertEqual(m.add(fm.Reading(5.0, other))["status"], "lost")
+        m.add(fm.Reading(5.0, other))            # Still gone: start following these.
+        self.assertEqual(m.add(fm.Reading(5.0, other))["status"], "ok")
+
+
 class FakeStream:
     """Turning the focus ring: star width falls to a minimum, then rises again."""
     name = "fake stream"
