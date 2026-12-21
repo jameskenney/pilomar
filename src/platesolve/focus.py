@@ -291,7 +291,7 @@ class FocusMeter:
 
     AGREE = 0.4      # A reading counts towards 'best' only within 40% of the reading before it.
     MATCH_PX = 15.0  # A followed star is found again within this distance of where it was (after the shift).
-    SMEAR = 1.4      # Stars this much longer than usual (vs recent pictures): the camera moved in the picture.
+    SMEAR = 1.4      # Streaks this much longer than usual (and 4+ px longer): the camera moved in the picture.
     BUMP_PX = 8.0    # The view moving this much more than it has been: the telescope was knocked.
     PASSED = 0.15    # Width up 15% from its lowest after falling 15% to it: best focus was passed.
 
@@ -310,9 +310,11 @@ class FocusMeter:
         # picture is a little smeared and the view creeps steadily (20 Dec: every picture was refused as
         # 'camera moving'). So smear and movement are judged against what recent pictures showed, and only
         # a sudden change on top of the steady drift counts as a hand on the lens or a knock.
-        elong = float(np.median([st.length_px / max(st.width_px, 1e-6) for st in r.stars]))
+        # Smear is the streak's extra length (length minus width), not length/width: as focus improves the
+        # star gets narrower while the drift streak stays the same, so the ratio would rise on its own.
+        elong = float(np.median([st.length_px - st.width_px for st in r.stars]))
         usual = float(np.median(self.elongs[-5:])) if self.elongs else None
-        if usual is not None and elong > max(1.6, self.SMEAR * usual):
+        if usual is not None and elong > max(usual * self.SMEAR, usual + 4.0):
             return "moving", None
         if not self.locked:
             self.locked = [(st.x, st.y) for st in r.stars]
@@ -338,7 +340,8 @@ class FocusMeter:
             return "lost", None
         self.misses = 0
         expect = np.median(np.array(self.shifts[-3:]), axis=0) if self.shifts else np.zeros(2)
-        allow = self.BUMP_PX if self.shifts else 3 * self.BUMP_PX   # First move: the drift isn't known yet.
+        # Pictures don't come at exactly even times, so the drift between them varies: allow 60% of it.
+        allow = max(self.BUMP_PX, 0.6 * float(np.hypot(*expect))) if self.shifts else 3 * self.BUMP_PX
         self.locked = moved
         if float(np.hypot(*(shift - expect))) > allow:
             return "moving", None

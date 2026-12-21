@@ -261,6 +261,15 @@ class GuideTest(unittest.TestCase):
         st = self.add(m, 6.0, shift=(6.0 * 7 + 14, 3.0 * 7), elong=4.5)   # A hand on the lens: extra smear.
         self.assertEqual(st["status"], "moving")
 
+    def test_sharpening_with_drift_is_not_movement(self):
+        # The drift streak stays ~10 px long while the star narrows from 12 px to 4 px as focus improves.
+        m = fm.FocusMeter("test")
+        for i, w in enumerate((12, 10, 8, 6.5, 5, 4)):
+            stars = [fm.StarWidth(100 + 40 * k + 6 * i, 200 + 25 * (k % 3) + 3 * i, w, w + 10, 1, 1)
+                     for k in range(6)]
+            st = m.add(fm.Reading(w, stars))
+            self.assertEqual(st["status"], "ok", f"picture {i}")
+
     def test_lost_stars_then_follows_new_ones(self):
         m = fm.FocusMeter("test")
         for w in (6, 5.5):
