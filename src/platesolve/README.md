@@ -62,7 +62,7 @@ From Plate solve tools → Web page, or set `"web": {"enabled": true}` to start 
 - GOTO with centring, centre, solve, alignment, gear slack, a nudge pad, home.
 - While an observation runs: preview, tracking on/off, longer or shorter exposure (the same keys as Pi-lomar's observation screen).
 - Observe: begin and stop an observation, its progress and newest picture; exposure, light frames and calibration frames; darks, flats, bias and dark flats.
-- Focus: the live focus meter.
+- Focus: step-by-step focusing. Turn the ring a little, let go, tap which way you turned it. Each measurement uses 5 short pictures (about 4 s) and adds a dot; the dots draw a V whose bottom is best focus. The message says which way to turn next, and says "In focus" only when it has been clearly softer on both sides. The star now is shown beside the star at its sharpest, at the same brightness scale. The live width is still there below. The exposure starts at 0.5 s and lengthens (up to 2 s) only when there are too few stars; set `pilomar.focus.exposure_s` to fix it.
 - Pictures: every session's pictures with thumbnails and a full-size viewer.
 - Tools: every option of Pi-lomar's main menu, as at the terminal, with its output.
 - Night: red night-vision mode.

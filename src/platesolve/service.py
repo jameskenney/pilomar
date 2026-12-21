@@ -903,19 +903,21 @@ class PlateSolveService:
             raise RuntimeError("an observation is using the camera; stop it first")
         c = self.cfg["pilomar"].get("focus", {})
         exposure = c.get("exposure_s")
-        if not exposure:
-            # Long lenses gather fewer stars per pixel area: 2 s shows plenty at 50mm f/2.8 (0.5 s showed a
-            # handful, 30 Nov). Drift during it only lengthens stars, and the width is measured across them.
-            exposure = 2.0 if float(self.cfg["optics"].get("focal_length_mm", 16)) > 30 else 1.0
+        from . import focus as fm
+        auto = None
+        if not exposure:   # None: start short and lengthen only if there aren't enough stars.
+            auto = fm.AutoExposure()
+            exposure = auto.exposure_s
         gain = float(c.get("gain", 16.0))
         limit = time.monotonic() + 60 * float(c.get("max_minutes", 30))
-        from . import focus as fm
         cam, why = fm.open_camera(self.adapter, float(exposure), gain, bool(c.get("stream", True)))
         meter = fm.FocusMeter(cam.name)
+        meter.exposure_s = float(exposure)
         self.focus_meter = meter
         print(f"Focus meter: {cam.name}, {exposure:g} s at gain {gain:g}.")
         if why:
             print(why)
+        next_frame = 0.0
         try:
             while time.monotonic() < limit:
                 if stop is not None and stop.is_set():
@@ -923,24 +925,59 @@ class PlateSolveService:
                 check_cancel(job)
                 image = cam.grab()
                 reading = fm.measure(image)
-                if reading.stars:
-                    meter.crop = fm.star_crop(image, max(reading.stars, key=lambda st: st.flux))  # Brightest.
-                try:
-                    meter.frame = fm.frame_preview(image, reading)   # The live view on the Focus tab.
-                except Exception as e:                              # Never let the picture stop the meter.
-                    print(f"Focus meter: live view picture failed: {e}")
                 meter.image = image
                 meter.add(reading)
+                if auto is not None and not meter.steps.busy:
+                    longer = auto.vote(reading)
+                    if longer is not None:
+                        cam.set_exposure(longer)
+                        meter.exposure_s = longer
+                        print(f"Focus meter: exposure now {longer:g} s.")
                 if job:
                     job.message = meter.line().strip()
                 if on_update:
                     on_update(meter)
+                if time.monotonic() < next_frame:
+                    continue                 # The pictures for the page are the slow part: about one a second.
+                next_frame = time.monotonic() + 0.8
+                if reading.stars:
+                    meter.crop = fm.star_crop(image, max(reading.stars, key=lambda st: st.flux))  # Brightest.
+                try:
+                    meter.frame = fm.frame_preview(image, reading)   # The live view on the Focus tab.
+                    meter.frame_n += 1
+                except Exception as e:                              # Never let the picture stop the meter.
+                    print(f"Focus meter: live view picture failed: {e}")
         finally:
             cam.close()
         st = meter.state()
         if st["best_px"] is not None:
             print(f"Best star width {st['best_px']:.2f} px (reading #{st['best_n']} of {st['n']}).")
         return st
+
+    def focus_running(self) -> bool:
+        j = self.jobs.current
+        return bool(j and j.state == "running" and j.name == "Focus meter")
+
+    def focus_state(self) -> dict | None:
+        """Just the focus meter, for the Focus tab to ask for several times a second (status() does much more)."""
+        meter = self.focus_meter
+        return None if meter is None else dict(meter.state(), running=self.focus_running())
+
+    def focus_step(self, turned: str) -> dict:
+        """Step-by-step focusing: measure after turning 'left' or 'right', or 'none'; 'clear' starts again."""
+        meter = self.focus_meter
+        if meter is None or not self.focus_running():
+            raise RuntimeError("press Start on the Focus tab first")
+        if turned == "clear":
+            meter.steps.clear()
+            meter.best_patch = None
+        elif turned not in ("left", "right", "none"):
+            raise ValueError("turned must be left, right, none or clear")
+        elif meter.steps.busy:
+            raise RuntimeError("still measuring: wait for it to finish")
+        else:
+            meter.steps.start({"left": -1, "right": 1, "none": 0}[turned], meter.exposure_s)
+        return self.focus_state()
 
     def status(self) -> dict:
         """Everything the web page shows, read fresh each time (the page asks every 1-3 seconds)."""
@@ -991,11 +1028,9 @@ class PlateSolveService:
                 out["newest_picture"] = str(newest.relative_to(a.data_root))
             except ValueError:
                 pass
-        meter = getattr(self, "focus_meter", None)
-        if meter is not None:
-            out["focus"] = meter.state()
-            j = self.jobs.current
-            out["focus"]["running"] = bool(j and j.state == "running" and j.name == "Focus meter")
+        focus = self.focus_state()
+        if focus is not None:
+            out["focus"] = focus
         return out
 
 

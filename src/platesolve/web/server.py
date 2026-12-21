@@ -37,7 +37,7 @@ STATIC = Path(__file__).parent / "static"
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 FONT_FILES = {"Asap-Regular.ttf", "Asap-Medium.ttf", "Asap-SemiBold.ttf", "Asap-Bold.ttf"}
 MAX_BODY = 16 * 1024
-SETTINGS_ACTIONS = {"guiding", "auto-centre"}  # Only change a setting: allowed while something is running.
+SETTINGS_ACTIONS = {"guiding", "auto-centre", "focus-step"}  # Move nothing: allowed while something is running.
 OBSERVATION_KEYS = {"p": "preview picture", "t": "drift tracking on/off", "+": "longer exposure",
                     "-": "shorter exposure"}
 
@@ -99,6 +99,7 @@ class WebServer:
                 "min_alt": float(b.get("min_alt", 30)), "session_complete": bool(b.get("session_complete"))}), True),
             "backlash": ("Measure gear slack", lambda b: ("job", s.backlash, {}), True),
             "focus": ("Focus meter", lambda b: ("job", s.focus_live, {}), False),  # Doesn't move anything.
+            "focus-step": (None, lambda b: s.focus_step(_text(b, "turned")), False),
             # The web app: Pi-lomar's own options, their questions answered on the page (remote_io.py).
             "session": ("Session settings", lambda b: ("job", s.apply_session, {
                 "exposure_s": _num(b, "exposure_s"), "batch_size": _num(b, "batch_size", int),
@@ -228,6 +229,8 @@ class _Handler(BaseHTTPRequestHandler):
                                   cache="max-age=604800")
             if path == "/api/status":
                 return self._json(200, s.status())
+            if path == "/api/focus":
+                return self._json(200, s.focus_state() or {})
             if path == "/api/pictures":
                 return self._json(200, self._pictures())
             if path == "/api/session":
@@ -246,6 +249,14 @@ class _Handler(BaseHTTPRequestHandler):
                 if meter is None or not meter.crop:
                     return self._error(404, "no star measured yet")
                 return self._send(200, meter.crop, "image/jpeg", "no-store")
+            if path in ("/focus-now.jpg", "/focus-best.jpg"):   # The same star now and at its sharpest.
+                meter = s.focus_meter
+                now, best = (meter.now_patch, meter.best_patch) if meter is not None else (None, None)
+                if now is None or best is None:
+                    return self._error(404, "no star measured yet")
+                from .. import focus as fm
+                return self._send(200, fm.patch_jpeg(now if path == "/focus-now.jpg" else best, best),
+                                  "image/jpeg", "no-store")
             if path == "/focus-frame.jpg":
                 meter = s.focus_meter
                 if meter is None or not meter.frame:

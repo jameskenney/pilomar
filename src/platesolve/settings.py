@@ -37,8 +37,8 @@ PILOMAR_DEFAULTS: dict = {
                 "50": [2.0, 16.0],
             },
         },
-        # Live focus meter. exposure_s None: 1 s, or 2 s for lenses over 30mm (fewer stars per picture; trailing
-        # where Pi-lomar doesn't track). stream: keep the camera open with Picamera2 when it's installed.
+        # Live focus meter. exposure_s None: automatic, from 0.5 s, longer only when there are too few
+        # stars. stream: keep the camera open with Picamera2 when it's installed.
         "focus": {"exposure_s": None, "gain": 16.0, "stream": True, "max_minutes": 30},
         # Wait this long for a Tune move to be acknowledged by the microcontroller.
         "tune_timeout_s": 120,

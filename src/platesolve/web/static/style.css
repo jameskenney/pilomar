@@ -180,12 +180,33 @@ html.night .stop { color: var(--sky); }
 .focus-live-empty { color: var(--ink-2); padding: 2rem 1rem; text-align: center; }
 .focus-mark { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 2px solid var(--brass); border-radius: 50%; pointer-events: none; }
 .focus-buttons-top { grid-template-columns: 1fr 1fr; }
-.focus-zoom-note { flex: 1; min-width: 12rem; display: grid; gap: .6rem; align-content: start; }
 .focus-panel { display: grid; gap: .9rem; }
 .focus-label { color: var(--ink-2); font-size: .9rem; }
-.focus-number { font-size: clamp(4.5rem, 22vw, 7.5rem); font-weight: 700; line-height: 1; letter-spacing: -.03em; }
-.focus-number .unit { font-size: .25em; font-weight: 500; color: var(--ink-2); letter-spacing: 0; }
-.focus-trend { font-size: 1.25rem; font-weight: 600; min-height: 1.8rem; }
+.focus-number { font-size: 2.6rem; font-weight: 700; line-height: 1; }
+.focus-number .unit { font-size: .45em; font-weight: 500; color: var(--ink-2); letter-spacing: 0; }
+.focus-trend { font-weight: 600; min-height: 1.4rem; }
+.focus-trend.good, .focus-verdict.good { color: var(--target); }
+.focus-verdict { font-size: clamp(1.4rem, 5.5vw, 1.8rem); font-weight: 700; line-height: 1.25; min-height: 2.5em; }
+.focus-verdict.better { color: var(--target); }
+.focus-verdict.passed { color: var(--sun); }
+.focus-verdict.wait { color: var(--ink-2); }
+.focus-steps { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: .6rem; }
+.focus-steps button { padding: 1rem .4rem; font-size: 1.05rem; min-height: 3.5rem; }
+.focus-v { margin: 0; display: grid; gap: .3rem; }
+.focus-v svg { width: 100%; height: auto; background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.focus-v text { fill: var(--ink-2); font-size: 11px; }
+.focus-v .you { fill: var(--brass); font-weight: 700; }
+.focus-v .grid { stroke: var(--line); stroke-width: 1; }
+.focus-v .curve { fill: none; stroke: var(--solve); stroke-width: 2; opacity: .7; }
+.focus-v .err { stroke: var(--ink-2); stroke-width: 1.5; }
+.focus-v circle { fill: var(--ink-2); }
+.focus-v circle.best { fill: var(--target); }
+.focus-v circle.last { fill: var(--brass); stroke: var(--ink); stroke-width: 2; }
+.focus-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.focus-pair .focus-star img { width: 100%; height: auto; aspect-ratio: 1; }
+.focus-now { display: grid; gap: .5rem; border-top: 1px solid var(--line); padding-top: .9rem; }
+.focus-help summary { cursor: pointer; padding: .4rem 0; }
+.focus-help ol { padding-left: 1.2rem; display: grid; gap: .4rem; }
 .focus-trend.better { color: var(--target); }
 .focus-trend.worse { color: var(--sun); }
 .focus-trend.passed { color: var(--sun); }
@@ -193,9 +214,6 @@ html.night .stop { color: var(--sky); }
 .focus-bar { position: relative; height: 1.1rem; border-radius: 999px; background: var(--sky-2); border: 1px solid var(--line); overflow: hidden; }
 .focus-fill { height: 100%; width: 0; background: var(--brass); transition: width .3s ease-out; }
 .focus-best-mark { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px; background: var(--ink); }
-.focus-spark { width: 100%; height: 70px; background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); }
-.focus-spark polyline { fill: none; stroke: var(--solve); stroke-width: 2; vector-effect: non-scaling-stroke; }
-.focus-row { display: flex; gap: var(--gap); align-items: center; flex-wrap: wrap; }
 .focus-star { margin: 0; }
 .focus-star img { width: 160px; height: 160px; image-rendering: pixelated; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
 .focus-buttons { display: grid; gap: .6rem; flex: 1; min-width: 9rem; }
@@ -344,7 +362,6 @@ html.night .stop { color: var(--sky); }
   .focus-live-box.has-frame { display: block; min-height: 0; width: fit-content; max-width: 100%; margin-inline: auto; }
   .focus-live-box.has-frame img { width: auto; height: auto; max-width: 100%;
     max-height: calc(100vh - var(--sticky-top, 0px) - var(--stopbar-h, 4.5rem) - 5rem); }
-  .focus-number { font-size: clamp(5rem, 8vw, 8.5rem); }
 }
 
 /* ---------------------------------------------------------------- desktop (1100+) */
@@ -416,7 +433,6 @@ html.night .stop { color: var(--sky); }
   .focus-panel { grid-template-columns: minmax(0, 1fr) minmax(24rem, 32rem); }
   .tools-view { grid-template-columns: minmax(0, 1fr) minmax(28rem, 46rem); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
-  .focus-number { font-size: 9rem; }
   .status-items dd { max-width: 20rem; }
 }
 

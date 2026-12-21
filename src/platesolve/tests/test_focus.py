@@ -317,7 +317,7 @@ class ServiceFocusTest(Base):
         with self.assertRaisesRegex(RuntimeError, "observation"):
             self.service.focus_live(stop=threading.Event())
 
-    def test_longer_lens_gets_shorter_exposures(self):
+    def test_exposure_starts_short_unless_set(self):
         stop = threading.Event()
         stop.set()
         calls = []
@@ -327,9 +327,9 @@ class ServiceFocusTest(Base):
             return FakeStream([2.0]), ""
         with mock.patch.object(fm, "open_camera", side_effect=fake_open):
             self.service.focus_live(stop=stop)
-            self.service.cfg["optics"]["focal_length_mm"] = 50.0
+            self.service.cfg["pilomar"]["focus"]["exposure_s"] = 1.5
             self.service.focus_live(stop=stop)
-        self.assertEqual(calls, [1.0, 2.0])
+        self.assertEqual(calls, [0.5, 1.5])
 
     def test_menu_has_the_focus_meter(self):
         from platesolve.menu import build_menu

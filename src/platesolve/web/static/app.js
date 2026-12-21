@@ -256,53 +256,113 @@ function renderFocus(f) {
   if (!f) { $("f-info").textContent = why; return; }
   const shown = f.smooth_px !== undefined ? f.smooth_px : f.width_px;
   $("f-width").textContent = shown === null ? "–" : fmt(shown, 2);
-  // The meter says what to do next: keep going, turn back, you passed best focus, or let go and wait
-  // (stars smeared by a hand on the lens, or the followed stars lost).
   $("f-trend").textContent = running ? (f.guide || "Waiting for stars…") : "Stopped.";
   $("f-trend").className = "focus-trend " + (running ? (f.guide_kind || "") : "");
+  renderSteps(f, running);
   $("f-fill").style.width = (focusFill(f.width_px) * 100).toFixed(1) + "%";
   const mark = $("f-best-mark");
   mark.hidden = f.best_px === null;
   if (f.best_px !== null) mark.style.left = (focusFill(f.best_px) * 100).toFixed(1) + "%";
   $("f-best").textContent = f.best_px === null ? "–" : fmt(f.best_px, 2);
   $("f-best-n").textContent = f.best_px === null ? "" : `(reading ${f.best_n} of ${f.n})`;
-  $("f-info").textContent = why || (`${f.stars} stars measured · ${f.source}` + (f.n ? ` · ${f.n} readings` : ""));
-  const pts = f.history.map((v, i) => [i, v]).filter((p) => p[1] !== null);
-  const svg = $("f-spark");
-  if (pts.length > 1) {
-    const vals = pts.map((p) => p[1]);
-    const lo = Math.min(...vals), hi = Math.max(...vals), span = Math.max(hi - lo, 0.2);
-    const n = Math.max(f.history.length - 1, 1);
-    const coords = pts.map(([i, v]) => `${(i / n * 300).toFixed(1)},${(6 + (v - lo) / span * 58).toFixed(1)}`);
-    svg.innerHTML = `<polyline points="${coords.join(" ")}" />`;
-  } else svg.innerHTML = "";
+  $("f-info").textContent = why || (`${f.stars} stars measured · ${f.source}${f.exposure_s ? `, ${f.exposure_s} s` : ""}` + (f.n ? ` · ${f.n} readings` : ""));
   const frame = $("f-frame");
   if (f.frame) {
-    const src = "/focus-frame.jpg?n=" + f.n;
+    const src = "/focus-frame.jpg?n=" + f.started + "-" + f.frame_n;
     if (frame.dataset.src !== src) { frame.src = src; frame.dataset.src = src; }
     frame.hidden = false;
     $("f-frame-empty").hidden = true;
     frame.parentElement.classList.add("has-frame");  // The box then hugs the picture, so the tap mark lines up.
   }
-  showFocusZoom(f.n, f.stars > 0);
+  showFocusZoom(f.frame_n);
 }
 
-// Tap the live picture to enlarge that spot; "Back to the brightest star" returns to the automatic choice.
-let focusZoom = null, focusN = 0, focusHasStar = false;
-function showFocusZoom(n, hasStar) {
-  if (n !== undefined) { focusN = n; focusHasStar = hasStar; }
+// Step by step: which way the ring was turned, the V of measurements, and the star now beside its best.
+function renderSteps(f, running) {
+  const s = f.steps || { points: [], verdict: "", kind: "" };
+  const v = $("f-verdict");
+  const starsSeen = f.width_px !== null && f.width_px !== undefined;
+  v.textContent = running ? (s.points.length || s.busy || starsSeen ? s.verdict : f.guide || "Waiting for stars…")
+    : s.points.length ? "Stopped. " + s.verdict : "Point at a patch of sky with plenty of stars, then press Start.";
+  v.className = "focus-verdict " + (running ? s.kind : "");
+  document.querySelectorAll("[data-turned]").forEach((b) => {
+    const none = b.dataset.turned === "none";
+    b.hidden = !none && !s.points.length;
+    if (none) b.textContent = s.points.length ? "Measure again" : "Measure here";
+    b.disabled = !running || s.busy;
+  });
+  $("f-clear").hidden = !running || !s.points.length;
+  drawV(s);
+  for (const [id, name] of [["f-now", "now"], ["f-bestimg", "best"]]) {
+    const img = $(id);
+    img.hidden = !f.pair;
+    const src = `/focus-${name}.jpg?n=${f.started}-${name === "now" ? f.n : s.points.length + "-" + s.best + "-" + f.best_n}`;
+    if (f.pair && img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+  }
+}
+
+function drawV(s) {
+  const svg = $("f-v"), P = s.points || [];
+  svg.parentElement.hidden = !P.length;
+  if (!P.length) { svg.innerHTML = ""; return; }
+  const W = 320, H = 170, L = 34, R = 14, T = 24, B = 26;
+  const xs = P.map((p) => p.x), ws = P.map((p) => p.w);
+  const x0 = Math.min(...xs) - 1, x1 = Math.max(...xs) + 1;
+  const top = Math.max(...ws) * 1.08, low = Math.min(...ws) * 0.85, span = Math.max(top - low, 0.5);
+  const X = (x) => L + (x - x0) / (x1 - x0) * (W - L - R);
+  const Y = (w) => T + (top - w) / span * (H - T - B);
+  let out = "";
+  for (const w of [Math.min(...ws), Math.max(...ws)]) {
+    out += `<line class="grid" x1="${L}" x2="${W - R}" y1="${Y(w).toFixed(1)}" y2="${Y(w).toFixed(1)}"/>` +
+      `<text x="${L - 5}" y="${(Y(w) + 4).toFixed(1)}" text-anchor="end">${w.toFixed(1)}</text>`;
+    if (Math.max(...ws) - Math.min(...ws) < span * 0.12) break;
+  }
+  if (s.fit) {
+    const c = [];
+    for (let i = 0; i <= 40; i++) {
+      const x = Math.min(...xs) + (Math.max(...xs) - Math.min(...xs)) * i / 40;
+      const w = Math.sqrt(s.fit.low + s.fit.a * (x - s.fit.x0) ** 2);
+      c.push(`${X(x).toFixed(1)},${Math.min(H - B, Math.max(T, Y(w))).toFixed(1)}`);
+    }
+    out += `<polyline class="curve" points="${c.join(" ")}"/>`;
+  }
+  P.forEach((p, i) => {
+    const kind = i === P.length - 1 ? "last" : i === s.best ? "best" : "";
+    out += `<line class="err" x1="${X(p.x).toFixed(1)}" x2="${X(p.x).toFixed(1)}" y1="${Y(p.w + p.err).toFixed(1)}" y2="${Y(p.w - p.err).toFixed(1)}"/>` +
+      `<circle class="${kind}" cx="${X(p.x).toFixed(1)}" cy="${Y(p.w).toFixed(1)}" r="${kind === "last" ? 7 : 5}"/>`;
+  });
+  out += `<text x="${L}" y="${H - 6}">◀ left</text><text x="${W - R}" y="${H - 6}" text-anchor="end">right ▶</text>` +
+    `<text class="you" x="${X(P[P.length - 1].x).toFixed(1)}" y="${(Y(P[P.length - 1].w) - 12).toFixed(1)}" text-anchor="middle">you</text>`;
+  svg.innerHTML = out;
+}
+
+// Tap the live picture to enlarge that spot.
+let focusZoom = null, focusN = 0;
+function showFocusZoom(n) {
+  if (n !== undefined) focusN = n;
   const img = $("f-star"), mark = $("f-mark");
-  let src = null;
-  if (focusZoom) {
-    src = `/focus-zoom.jpg?x=${focusZoom.x.toFixed(4)}&y=${focusZoom.y.toFixed(4)}&n=${focusN}`;
-    mark.style.left = (focusZoom.x * 100).toFixed(2) + "%";
-    mark.style.top = (focusZoom.y * 100).toFixed(2) + "%";
-  } else if (focusHasStar) src = "/focus-star.jpg?n=" + focusN;
-  mark.hidden = !focusZoom;
-  $("f-zoom-reset").hidden = !focusZoom;
-  $("f-star-cap").textContent = focusZoom ? "The spot you tapped, enlarged" : "The brightest measured star, enlarged";
-  if (src && img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
-  img.hidden = !src;
+  mark.hidden = $("f-tapbox").hidden = !focusZoom;
+  if (!focusZoom) return;
+  const src = `/focus-zoom.jpg?x=${focusZoom.x.toFixed(4)}&y=${focusZoom.y.toFixed(4)}&n=${focusN}`;
+  mark.style.left = (focusZoom.x * 100).toFixed(2) + "%";
+  mark.style.top = (focusZoom.y * 100).toFixed(2) + "%";
+  if (img.dataset.src !== src) { img.src = src; img.dataset.src = src; }
+}
+
+// While focusing, ask for just the meter several times a second; the full status comes more slowly.
+let focusTimer = null;
+async function focusTick() {
+  clearTimeout(focusTimer);
+  if ($("view-focus").hidden || !status || !status.focus || !status.focus.running) return;
+  try {
+    const res = await fetch("/api/focus", { cache: "no-store" });
+    if (res.ok) { const f = await res.json(); if (f.started) { status.focus = f; renderFocus(f); } }
+  } catch (e) { /* the full status call reports lost links */ }
+  focusTimer = setTimeout(focusTick, 300);
+}
+async function focusStep(turned) {
+  const r = await post("focus-step", { turned });
+  if (r && r.result) { status.focus = r.result; renderFocus(r.result); }
 }
 function pickFocusSpot(ev) {
   const r = ev.currentTarget.getBoundingClientRect();
@@ -570,7 +630,8 @@ async function refresh() {
   const running = status && status.job && status.job.state === "running";
   const focusing = status && status.focus && status.focus.running;
   const asking = status && status.job && status.job.prompt;
-  timer = setTimeout(refresh, focusing || asking ? 600 : running ? 1000 : 3000);
+  if (focusing) focusTick();
+  timer = setTimeout(refresh, asking ? 600 : focusing ? 2000 : running ? 1000 : 3000);
 }
 
 // ---------------------------------------------------------------- pictures (after jabb1123's gallery)
@@ -728,9 +789,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("ask-tools").onclick = () => { $("ask").close(); showView("tools"); };
   $("con-form").onsubmit = (e) => { e.preventDefault(); const v = $("con-input").value; $("con-input").value = ""; answerPrompt(v); };
   $("con-enter").onclick = () => answerPrompt("");
-  $("f-start").onclick = () => post("focus");
+  $("f-start").onclick = async () => { await post("focus"); refresh(); };
   $("f-stop").onclick = () => post("stop");
   $("f-frame").onclick = pickFocusSpot;
+  document.querySelectorAll("[data-turned]").forEach((b) => { b.onclick = () => focusStep(b.dataset.turned); });
+  $("f-clear").onclick = () => focusStep("clear");
   $("f-zoom-reset").onclick = () => { focusZoom = null; showFocusZoom(); };
 
   $("lb-prev").onclick = () => openLightbox(lbIndex - 1);
