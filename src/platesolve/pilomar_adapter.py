@@ -55,6 +55,9 @@ class PilomarAdapter:
         # Keys the web page wants 'pressed' on Pi-lomar's observation screen. ObservationRun() collects
         # them through remote_keypress() below. A short queue, so a burst of clicks can't pile up.
         self.remote_keys: collections.deque[str] = collections.deque(maxlen=8)
+        # A crash or power cut during an observation leaves Pi-lomar's 'observation running' file behind.
+        # Remember that old file, so it isn't mistaken for an observation (observation_running() below).
+        self._stale_flag = self._flag_stamp()
 
     # ------------------------------------------------------------------ basics
 
@@ -130,7 +133,7 @@ class PilomarAdapter:
         """
         if self.require_restart():  # Same rule as Pi-lomar's own menus.
             raise RuntimeError("Pi-lomar needs a restart before the motors can move (parameters changed)")
-        moved = []
+        moved = []  # (motor, the numbers of the Tune commands sent to it here).
         for which, steps in (("az", int(az_steps)), ("alt", int(alt_steps))):
             if steps == 0:
                 continue
@@ -141,17 +144,25 @@ class PilomarAdapter:
             self.log("platesolve: Tune", m.MotorName, steps, "steps")
             # motorcontrol.TunePosition() sends a 'tune' command to the microcontroller and returns at once.
             # The command's number stays in m.OpenTuneCommands until the microcontroller reports the move done.
+            before = set(m.OpenTuneCommands)
             m.TunePosition(steps)
-            moved.append(m)
+            moved.append((m, set(m.OpenTuneCommands) - before))
         if not moved:
             return True
         # Wait for those reports: the next picture must be taken after the motors have stopped, not during the move.
         deadline = time.monotonic() + timeout_s
-        while any(len(m.OpenTuneCommands) > 0 for m in moved):
+        # Only our own commands: one that was never confirmed (microcontroller reset) must not hold up later ones.
+        while any(mine & set(m.OpenTuneCommands) for m, mine in moved):
             if cancelled and cancelled():
                 return False
             if time.monotonic() > deadline:
                 self.log("platesolve: Tune not acknowledged within", timeout_s, "s", level="warning")
+                for m, mine in moved:
+                    for n in mine & set(m.OpenTuneCommands):
+                        try:
+                            m.OpenTuneCommands.remove(n)
+                        except ValueError:
+                            pass  # Confirmed just now.
                 return False
             time.sleep(0.2)
         try:
@@ -351,10 +362,15 @@ class PilomarAdapter:
 
     def observation_running(self) -> bool:
         """Pi-lomar creates ObservationRunningFile while Begin observation runs, and removes it afterwards."""
+        stamp = self._flag_stamp()
+        return stamp is not None and stamp != self._stale_flag
+
+    def _flag_stamp(self) -> int | None:
+        """When the 'observation running' file was written, or None without one. A new observation rewrites it."""
         try:
-            return os.path.exists(self._g("ObservationRunningFile"))
-        except PilomarMissing:
-            return False
+            return os.stat(self._g("ObservationRunningFile")).st_mtime_ns
+        except (PilomarMissing, OSError):
+            return None
 
     # ------------------------------------------------------------------ Pi-lomar's own menu, from the web app
 
@@ -385,6 +401,23 @@ class PilomarAdapter:
             self._g("OvernightForecast")(independent=False)  # In this output, not a new terminal window.
             return
         call = opts[key]["call"]
+        try:
+            self._run_option(call)
+        except Exception:
+            # As Pi-lomar's own menu does: tidy up even when the option failed (after Begin observation that
+            # stops the motors and removes the 'observation running' file). Not auto-centre after a GOTO.
+            if key != "GotoTarget":
+                self._run_postcall(opts[key])
+            raise
+        self._run_postcall(opts[key])
+
+    @staticmethod
+    def _run_postcall(opt: dict) -> None:
+        post = opt.get("postcall")
+        if post:
+            post()
+
+    def _run_option(self, call) -> None:
         if hasattr(call, "Prompt") and hasattr(call, "Dictionary"):
             # A submenu (Motor tools, Camera tools, Miscellaneous tools...): a textcolor.proceduremenu
             # object, not a function. Pi-lomar's own menu runs these with Prompt(), which draws the
@@ -392,9 +425,6 @@ class PilomarAdapter:
             self._prompt_submenu(call)
         else:
             call()
-        post = opts[key].get("postcall")
-        if post:
-            post()
 
     @staticmethod
     def _prompt_submenu(menu) -> None:
@@ -419,6 +449,8 @@ class PilomarAdapter:
 
     def press_key(self, key: str) -> None:
         """Queue a key for Pi-lomar's observation screen (x = stop, p = preview...)."""
+        if key == "x" and "x" in self.remote_keys:
+            return  # Stop pressed twice: one is enough.
         self.remote_keys.append(key)
 
     def stop_motors(self) -> None:
@@ -481,7 +513,11 @@ class PilomarMount(Mount):
         if self.cancelled():
             return False
         print(f"    Tune: azimuth {corr.az_steps:+d} steps, altitude {corr.alt_steps:+d} steps")
-        return self.adapter.tune_steps(corr.az_steps, corr.alt_steps, self.tune_timeout_s, self.cancelled)
+        ok = self.adapter.tune_steps(corr.az_steps, corr.alt_steps, self.tune_timeout_s, self.cancelled)
+        if not ok and not self.cancelled():
+            raise RuntimeError(f"the microcontroller didn't confirm the Tune within {self.tune_timeout_s:g} s, so it's "
+                               "not known whether the motors moved. Check the motor power, then Centre on target")
+        return ok
 
     def position(self):
         return self.adapter.position()
@@ -607,6 +643,7 @@ def tracking_stopped() -> None:
     """ObservationRun() has stopped the motors and gone back to 'idle': guiding ends, Pi-lomar's drift tracker
     setting is put back."""
     if _service is not None:
+        _service.adapter.remote_keys.clear()  # A second press of Stop must not stop the next observation.
         try:
             _service.guider.finish()
         except Exception as e:

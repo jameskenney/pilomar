@@ -30,12 +30,46 @@ add-on has applied since the model was fitted (kept in PointingState).
 from __future__ import annotations
 
 import json
+import os
+import threading
 import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .astro import DEG, wrap180, wrap360
+
+
+def write_atomic(path: str | Path, text: str) -> None:
+    """Write a small file so that a crash or power cut leaves the old version or the new one, never half of it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path: Path) -> dict | None:
+    """The file's contents, or None if it's missing or damaged. A damaged file is set aside as <name>.damaged."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            return d
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        pass
+    try:
+        os.replace(path, path.with_name(path.name + ".damaged"))
+    except OSError:
+        pass
+    print(f"Plate solving: {path.name} was damaged and has been set aside ({path.name}.damaged). "
+          "Run Startup alignment again, or Centre on target after each GOTO.")
+    return None
+
 
 ALL_TERMS = ["IA", "IE", "AN", "AW", "CA", "NPAE"]
 
@@ -145,15 +179,12 @@ class PointingModel:
         return asdict(self)
 
     def save(self, path: str | Path):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(json.dumps(self.to_dict(), indent=2))
+        write_atomic(path, json.dumps(self.to_dict(), indent=2))
 
     @classmethod
     def load(cls, path: str | Path) -> "PointingModel | None":
-        p = Path(path)
-        if not p.exists():
-            return None
-        return cls(**json.loads(p.read_text()))
+        d = read_json(Path(path))
+        return None if d is None else cls(**d)
 
     def describe(self) -> str:
         names = {"IA": "azimuth index (home offset)", "IE": "altitude index (level offset)",
@@ -226,8 +257,8 @@ class PointingState:
         # gear slack (backlash) can be taken up when a correction reverses.
         self.dir_az = 0
         self.dir_alt = 0
-        if self.path and self.path.exists():
-            d = json.loads(self.path.read_text())
+        d = read_json(self.path) if self.path else None
+        if d:
             self.tune_az, self.tune_alt = d.get("tune_az", 0.0), d.get("tune_alt", 0.0)
             self.epoch = d.get("epoch", "")
             self.dir_az, self.dir_alt = int(d.get("dir_az", 0)), int(d.get("dir_alt", 0))
@@ -251,8 +282,7 @@ class PointingState:
 
     def save(self):
         if self.path:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps({"tune_az": self.tune_az, "tune_alt": self.tune_alt,
+            write_atomic(self.path, json.dumps({"tune_az": self.tune_az, "tune_alt": self.tune_alt,
                                              "epoch": self.epoch, "dir_az": self.dir_az,
                                              "dir_alt": self.dir_alt}, indent=2))
 

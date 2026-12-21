@@ -253,6 +253,9 @@ class JobRunner:
                 job.message = "Finished"
         except Cancelled:
             job.state, job.message = "cancelled", "Stopped by you"
+        except SystemExit:  # Pi-lomar's code calls exit() when it gives up: end the job, not leave it 'running'.
+            job.state, job.message = "failed", "Pi-lomar gave up on this (see Pi-lomar's log)"
+            self._log(job, "✘ " + job.message)
         except Exception as e:  # Report, never crash Pi-lomar.
             job.state, job.message = "failed", str(e) or e.__class__.__name__
             if isinstance(e, (RuntimeError, ValueError, TimeoutError)):

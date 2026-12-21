@@ -19,6 +19,7 @@ import builtins
 import queue
 import re
 import threading
+import time
 
 from .jobs import Cancelled
 
@@ -92,6 +93,7 @@ class RemoteIO:
         self._consoles: dict[int, Console] = {}
         self._lock = threading.Lock()
         self._real_input = None
+        self._terminal: tuple | None = None   # (question, answer, until): see expect_at_terminal().
 
     def install(self, g: dict | None = None) -> None:
         """Wrap input() (process-wide, but only web job threads are affected) and Pi-lomar's Keyboard."""
@@ -104,13 +106,31 @@ class RemoteIO:
             def remote_input(prompt=""):
                 c = self.current()
                 if c is None:
-                    return self._real_input(prompt)
+                    answer = self._terminal_answer(prompt)
+                    return self._real_input(prompt) if answer is None else answer
                 return c.ask(prompt)
             remote_input._remote_io = self
             builtins.input = remote_input
         if g is not None and "Keyboard" in g and not isinstance(g["Keyboard"], _KeyboardProxy):
             g["Keyboard"] = _KeyboardProxy(g["Keyboard"], self)
         self._quiet_other_keyboards()
+
+    def expect_at_terminal(self, pattern: str, answer: str, within_s: float = 120.0) -> None:
+        """Answer one question the terminal is about to ask (Stop on the page, observation started there)."""
+        self._terminal = (re.compile(pattern, re.I), str(answer), time.monotonic() + within_s)
+
+    def _terminal_answer(self, prompt) -> str | None:
+        t = self._terminal
+        if t is None:
+            return None
+        if time.monotonic() > t[2]:
+            self._terminal = None
+            return None
+        if not t[0].search(clean(prompt)):
+            return None
+        self._terminal = None
+        print(f"{prompt}{t[1]}   (Stop pressed on the web page)")
+        return t[1]
 
     def _quiet_other_keyboards(self) -> None:
         """Other Pi-lomar code makes its own textcolor.keyboardscanner (eg Take auto frames). Its curses

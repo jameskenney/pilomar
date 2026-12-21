@@ -223,7 +223,7 @@ class RateTest(unittest.TestCase):
 class JumpTest(RateTest):
     """19 Dec: a sudden 0.36 deg altitude jump, and Tunes that came up short, must not be read as drift."""
 
-    def run_night(self, g, cfg, jump_at=None, jump=0.0, short_at=None, landed=1.0, n=14):
+    def run_night(self, g, cfg, jump_at=None, jump=0.0, short_at=None, landed=1.0, n=14, frames=()):
         from datetime import datetime, timezone
         t0 = datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc).timestamp()
         actual = 0.0      # How far the camera has really been moved by Tunes (altitude).
@@ -232,6 +232,8 @@ class JumpTest(RateTest):
             sky = 0.8 / 3600 * (t - t0)            # Real drift: 0.8 deg/h.
             if jump_at is not None and i >= jump_at:
                 sky += jump                        # The drive slipped once.
+            if i == jump_at:
+                g.frames_for_solve = list(frames)   # Saved since the solve before the jump.
             need = sky - actual - g.offset_at(t)[1]
             g._update_rate(datetime.fromtimestamp(t, timezone.utc), 0.0, need, 40.0, cfg)
             g.prev_totals = g.frame_totals
@@ -245,8 +247,8 @@ class JumpTest(RateTest):
         g, _, _ = self.make()
         with tempfile.TemporaryDirectory() as d:
             g.csv_path = Path(d) / "guide_log.csv"
-            g.frames_for_solve = ["light_20261220043211_00.jpg", "light_20261220043306_00.jpg"]
-            self.run_night(g, dict(DEFAULTS), jump_at=8, jump=-0.36)
+            self.run_night(g, dict(DEFAULTS), jump_at=8, jump=-0.36,
+                           frames=["light_20261220043211_00.jpg", "light_20261220043306_00.jpg"])
             self.assertEqual(g.jumps, 1)
             self.assertAlmostEqual(g.rate[1] * 3600, 0.8, delta=0.2)   # Still the real drift, not the jump.
             listed = (Path(d) / "suspect_frames.txt").read_text()

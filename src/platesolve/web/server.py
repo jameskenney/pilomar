@@ -37,6 +37,7 @@ STATIC = Path(__file__).parent / "static"
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 FONT_FILES = {"Asap-Regular.ttf", "Asap-Medium.ttf", "Asap-SemiBold.ttf", "Asap-Bold.ttf"}
 MAX_BODY = 16 * 1024
+SETTINGS_ACTIONS = {"guiding", "auto-centre"}  # Only change a setting: allowed while something is running.
 OBSERVATION_KEYS = {"p": "preview picture", "t": "drift tracking on/off", "+": "longer exposure",
                     "-": "shorter exposure"}
 
@@ -338,7 +339,7 @@ class _Handler(BaseHTTPRequestHandler):
         if needs_pin and not self._pin_ok():
             return self._error(401, "PIN needed", pin=True)
         busy = s.gate.owner
-        if busy:
+        if busy and name not in SETTINGS_ACTIONS:
             return self._error(409, f"Busy: {busy}. " + ("Finish what's open at Pi-lomar's terminal, "
                                                         "or go back to its main menu."
                                                         if busy == "terminal" else "Wait or press Stop."))

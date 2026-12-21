@@ -21,7 +21,7 @@ from pathlib import Path
 from . import astro
 from .astro import Site, wrap180
 from .centering import expected_fov_width, solve_with_fallback
-from .model import PointingState
+from .model import PointingState, write_atomic
 from .mount import Correction, Mount
 from .solvers import SolveError, SolveHint, Solver
 
@@ -130,5 +130,5 @@ def save_backlash(data_dir: str | Path, result: dict, move_deg: float) -> Path:
         "detail": result.get("detail", {}),
     }
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(out, indent=2))
+    write_atomic(p, json.dumps(out, indent=2))
     return p

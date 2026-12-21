@@ -23,7 +23,7 @@ from .engine.catalog import Catalog, Target
 from .engine.centering import (Logbook, UnsafeTarget, apply_model_correction, center_target,
                                check_goto_safe, expected_fov_width, note_goto, pointing_error,
                                backlash_settings, solve_with_fallback, tune)
-from .engine.model import PointingModel, PointingState
+from .engine.model import PointingModel, PointingState, write_atomic
 from .engine.mount import Correction
 from .engine.solvers import SolveError, SolveHint, make_solver
 from .jobs import Cancelled, Gate, JobRunner, cancellable_sleep, check_cancel
@@ -169,6 +169,7 @@ class PlateSolveService:
     def terminal_end(self):
         """Pi-lomar main menu PostCall."""
         if not self.adapter.observation_running():
+            self.adapter.remote_keys.clear()
             self.guider.finish()  # Belt and braces after Begin observation; does nothing if guiding isn't running.
         self.gate.release()
 
@@ -477,8 +478,7 @@ class PlateSolveService:
         for axis, v in measured.items():
             d[f"{axis}_deg"] = round(0.5 * old[axis] + 0.5 * v, 3)
         d["learned_at"] = astro.utcnow().isoformat(timespec="seconds")
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(d, indent=2))
+        write_atomic(p, json.dumps(d, indent=2))
         print(f"  Gear slack setting now azimuth {d.get('az_deg', b_az):.3f}°, altitude {d.get('alt_deg', b_alt):.3f}°")
 
     def capture_and_solve(self, job=None, annotate: bool = True) -> dict:
@@ -725,16 +725,24 @@ class PlateSolveService:
                 # Started from the page: Pi-lomar's 'Do you want to stop this observation?' gets yes here,
                 # and the observation ends its own way. Cancelling the job instead would interrupt it.
                 j.console.expect(r"stop this observation", "y")
+            else:
+                # Started at the terminal: answer the question there, as nobody may be watching it.
+                self.remote.expect_at_terminal(r"stop this observation", "y")
             self.adapter.press_key("x")
             said.append("observation stopping (as if 'x' was pressed)")
         if web_obs and self.adapter.observation_running():
             pass  # Ending through Pi-lomar's own question (above).
         elif self.jobs.cancel():
-            said.append(f"'{self.jobs.current.name}' stopping")
+            name = self.jobs.current.name
+            said.append(f"'{name}' stopping")
+            if name in ("GOTO", "Home motors"):
+                # The microcontroller finishes a slew before it reads 'stop'.
+                said.append("the motors finish this move first: switch off the motor power if you need them to stop now")
         if not said:
             self.adapter.stop_motors()
-            said.append("motors told to stop")
-        return "; ".join(said).capitalize() + "."
+            said.append("motors told to stop (a slew already under way finishes first)")
+        text = "; ".join(said)
+        return text[:1].upper() + text[1:] + "."
 
     # ------------------------------------------------------------------ settings and services
 
@@ -751,9 +759,9 @@ class PlateSolveService:
         """Plate-solve guiding on/off. Takes effect at once if an observation is running, else at the next one."""
         settings.save_user_value(self.cfg, "pilomar.guiding.enabled", bool(on))
         if on and self.adapter.observation_running():
-            self.guider.start()
+            self.guider.start(new_run=False)
         elif not on:
-            self.guider.finish()
+            self.guider.finish(coast=self.adapter.observation_running())
         return bool(on)
 
     def start_web(self):
@@ -877,6 +885,7 @@ class PlateSolveService:
         """Pi-lomar's Begin observation, with its 'OK to start?' answered by pressing Start on the page."""
         if self.adapter.observation_running():
             raise RuntimeError("an observation is already running")
+        self.adapter.remote_keys.clear()
         try:
             self.run_pilomar(job, "BeginObservation", scripted=[("OK to start observation", "y")])
         finally:
