@@ -149,6 +149,21 @@ class HaloTest(unittest.TestCase):
         r = fm.measure(img)
         self.assertTrue(all(abs(st.x - 400) < 200 and abs(st.y - 300) < 150 for st in r.stars))
 
+    def test_faint_specks_dont_stand_in_for_rings(self):
+        # 20 Dec, M39 out of focus: the stars were rings, but faint specks in the middle read 2.5 px.
+        img = self.halo_field(ring=True)[:, :, 0].astype(np.float32)
+        rng = np.random.default_rng(9)
+        h, w = img.shape
+        ys, xs = np.mgrid[0:h, 0:w]
+        for _ in range(12):   # Dim, tiny blobs near the middle.
+            cx, cy = rng.uniform(w * 0.3, w * 0.7), rng.uniform(h * 0.3, h * 0.7)
+            img += 30.0 * np.exp(-((xs - cx) ** 2 + (ys - cy) ** 2) / (2 * 0.9 ** 2))
+        img = np.clip(img, 0, 255).astype(np.uint8)
+        ring = fm.measure(np.dstack([img] * 3)).width_px
+        focused = fm.measure(self.halo_field()).width_px
+        self.assertIsNotNone(ring)
+        self.assertGreater(ring, 3 * focused)
+
     def test_ring_reads_wider_than_a_focused_star(self):
         focused = fm.measure(self.halo_field()).width_px
         ring = fm.measure(self.halo_field(ring=True)).width_px
@@ -233,6 +248,18 @@ class GuideTest(unittest.TestCase):
         for w in (6, 5.5, 5):
             self.add(m, w)
         self.assertEqual(self.add(m, 5.0, shift=(12, 0))["status"], "moving")
+
+    def test_steady_drift_is_not_movement(self):
+        # 20 Dec: Pi-lomar doesn't track during focusing; at 135mm stars drift ~6 px a picture and are smeared.
+        m = fm.FocusMeter("test")
+        for i, w in enumerate((6, 5.6, 5.2, 4.8, 4.5, 4.3)):
+            st = self.add(m, w, shift=(6.0 * i, 3.0 * i), elong=2.4)
+            self.assertEqual(st["status"], "ok")
+        self.assertEqual(st["n"], 6)
+        st = self.add(m, 4.4, shift=(6.0 * 6 + 14, 3.0 * 6), elong=2.4)   # A knock on top of the drift.
+        self.assertEqual(st["status"], "moving")
+        st = self.add(m, 6.0, shift=(6.0 * 7 + 14, 3.0 * 7), elong=4.5)   # A hand on the lens: extra smear.
+        self.assertEqual(st["status"], "moving")
 
     def test_lost_stars_then_follows_new_ones(self):
         m = fm.FocusMeter("test")

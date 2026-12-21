@@ -174,12 +174,21 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
         stars.append(s)
         if len(stars) >= max_stars * 3:
             break
-    # Stars in one picture all have about the same width; a patch of nebula (M42, M45's dust) is much
-    # wider and its 'width' changes from picture to picture. Keep the stars close to the narrow end,
-    # so nebula patches don't make the reading jump (7 Dec, M42: 2-3 px with jumps to 23 px).
-    if len(stars) >= 4:
-        q = float(np.percentile([s.width_px for s in stars], 25))
-        compact = [s for s in stars if s.width_px <= 1.6 * q + 0.5]
+    # Judge by the bright stars. Faint specks (dim stars, a blink of noise) measure tiny whatever the focus,
+    # because only their very top clears the noise: on 20 Dec (M39, out of focus) the meter followed three
+    # specks at 2.5 px while the real stars were rings. So only stars at least 10% as bright as a typical
+    # star count. Then drop patches far wider than those bright stars: a patch of nebula is much wider and its
+    # 'width' changes from picture to picture (7 Dec, M42: 2-3 px with jumps to 23 px). Rings far out of focus
+    # are the bright stars themselves, so they stay and read wide, as they should.
+    if len(stars) >= 3:
+        stars.sort(key=lambda st: st.flux, reverse=True)
+        # The typical star: the median of all measured (a few huge nebula patches don't move it).
+        ref_flux = float(np.median([st.flux for st in stars]))
+        bright = [st for st in stars if st.flux >= 0.10 * ref_flux]
+        if len(bright) >= 3:
+            stars = bright
+        ref_w = float(np.median([st.width_px for st in stars]))
+        compact = [st for st in stars if st.width_px <= 2.5 * ref_w + 0.5]
         if len(compact) >= 3:
             stars = compact
     in_mid = [st for st in stars if abs(st.x - w / 2) < w / 4 and abs(st.y - h / 2) < h / 4]
@@ -277,11 +286,13 @@ class FocusMeter:
         self.status = "ok"         # 'ok', 'moving' (stars smeared or jumped) or 'lost' (followed stars gone).
         self.misses = 0            # Pictures in a row the followed stars weren't found.
         self.passed_at: int = 0    # Reading number when 'passed best focus' was last shown.
+        self.elongs: list[float] = []   # Star length/width of recent counted pictures: the usual smear.
+        self.shifts: list[np.ndarray] = []   # How far the view moved between recent counted pictures.
 
     AGREE = 0.4      # A reading counts towards 'best' only within 40% of the reading before it.
     MATCH_PX = 15.0  # A followed star is found again within this distance of where it was (after the shift).
-    SMEAR = 1.6      # Stars this many times longer than wide: the camera moved during the picture.
-    BUMP_PX = 8.0    # The whole view shifting this far between pictures: the telescope was knocked.
+    SMEAR = 1.4      # Stars this much longer than usual (vs recent pictures): the camera moved in the picture.
+    BUMP_PX = 8.0    # The view moving this much more than it has been: the telescope was knocked.
     PASSED = 0.15    # Width up 15% from its lowest after falling 15% to it: best focus was passed.
 
     def _follow(self, r: Reading) -> tuple[str, float | None]:
@@ -295,11 +306,17 @@ class FocusMeter:
             return "ok", None
         if len(r.stars) < 3:      # Too few to follow (a single bright star with a mask): take it as it is.
             return "ok", r.width_px
+        # Pi-lomar doesn't track while the meter runs, so at 135mm every star drifts about 4 px a second: each
+        # picture is a little smeared and the view creeps steadily (20 Dec: every picture was refused as
+        # 'camera moving'). So smear and movement are judged against what recent pictures showed, and only
+        # a sudden change on top of the steady drift counts as a hand on the lens or a knock.
         elong = float(np.median([st.length_px / max(st.width_px, 1e-6) for st in r.stars]))
-        if elong > self.SMEAR:
+        usual = float(np.median(self.elongs[-5:])) if self.elongs else None
+        if usual is not None and elong > max(1.6, self.SMEAR * usual):
             return "moving", None
         if not self.locked:
             self.locked = [(st.x, st.y) for st in r.stars]
+            self.elongs.append(elong)
             return "ok", r.width_px
         # The whole view may creep a little (tracking, a slight nudge): estimate that shift from each followed
         # star's nearest neighbour, then match within MATCH_PX of the shifted positions.
@@ -320,10 +337,13 @@ class FocusMeter:
                 self.locked, self.misses = [(st.x, st.y) for st in r.stars], 0
             return "lost", None
         self.misses = 0
-        if float(np.hypot(*shift)) > self.BUMP_PX:
-            self.locked = moved
-            return "moving", None
+        expect = np.median(np.array(self.shifts[-3:]), axis=0) if self.shifts else np.zeros(2)
+        allow = self.BUMP_PX if self.shifts else 3 * self.BUMP_PX   # First move: the drift isn't known yet.
         self.locked = moved
+        if float(np.hypot(*(shift - expect))) > allow:
+            return "moving", None
+        self.shifts = (self.shifts + [shift])[-5:]
+        self.elongs = (self.elongs + [elong])[-5:]
         return "ok", float(np.median([st.width_px for st in found]))
 
     def add(self, r: Reading) -> dict:
