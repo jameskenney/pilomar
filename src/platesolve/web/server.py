@@ -102,7 +102,7 @@ class WebServer:
             "focus-step": (None, lambda b: s.focus_step(_text(b, "turned")), False),
             # The web app: Pi-lomar's own options, their questions answered on the page (remote_io.py).
             "session": ("Session settings", lambda b: ("job", s.apply_session, {
-                "exposure_s": _num(b, "exposure_s"), "batch_size": _num(b, "batch_size", int),
+                "exposure_s": _num(b, "exposure_s"), "gain": _num(b, "gain"), "batch_size": _num(b, "batch_size", int),
                 "control_batch_size": _num(b, "control_batch_size", int),
                 "session_complete": bool(b.get("session_complete"))}), True),
             "observe": ("Observation", lambda b: ("job", s.begin_observation, {}), True),

@@ -147,11 +147,20 @@
       <h2 id="ses-h">Settings</h2>
       <form id="session-form" class="session-form" autocomplete="off">
         <label>Exposure<span class="field"><input id="s-exposure" type="number" min="0.001" step="any" inputmode="decimal"><span class="unit">s</span></span></label>
+        <label>Gain<span class="field"><input id="s-gain" type="number" min="1" max="22" step="any" inputmode="decimal"></span></label>
+        <label>Gain preset<span class="field"><select id="s-gain-preset" aria-describedby="gain-hint">
+          <option value="">Choose…</option>
+          <option value="1">Moon, planets: 1</option>
+          <option value="8">Bright sky (city or Moon up): 8</option>
+          <option value="16">Normal: 16</option>
+          <option value="22">Dark site, no Moon: 22</option>
+        </select></span></label>
         <label>Light frames<span class="field"><input id="s-batch" type="number" min="1" step="1" inputmode="numeric"></span></label>
         <label>Dark frames<span class="field"><input id="s-control" type="number" min="1" step="1" inputmode="numeric"></span></label>
         <button type="submit">Apply</button>
       </form>
-      <p class="hint">Dark frames: how many darks each Darks set takes (Flats, Bias and Dark flats use the same number). Changing the exposure starts a new session folder, so Pi-lomar may ask whether the current session is complete.</p>
+      <p class="hint">Dark frames: how many darks each Darks set takes (Flats, Bias and Dark flats use the same number). Changing the exposure or gain starts a new session folder, so Pi-lomar may ask whether the current session is complete.</p>
+      <p class="hint" id="gain-hint">Gain: Pi HQ camera, 1 to 22. Lights, darks, bias and flats all use it, so take new darks after a change. Aim for the sky background at about 10–25% of the histogram: lower gain in a bright sky, higher in a dark one. Plate solving and the focus meter keep their own gain.</p>
     </section>
 
     <section class="card obs-cal" aria-labelledby="cal-h">

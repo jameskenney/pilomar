@@ -58,6 +58,7 @@ class PilomarAdapter:
         # A crash or power cut during an observation leaves Pi-lomar's 'observation running' file behind.
         # Remember that old file, so it isn't mistaken for an observation (observation_running() below).
         self._stale_flag = self._flag_stamp()
+        self._gain_noted = None  # (info.txt path, gain) last written by note_session_gain().
 
     # ------------------------------------------------------------------ basics
 
@@ -190,6 +191,94 @@ class PilomarAdapter:
         elif "rpicam" in cmd or "libcamera" in cmd:
             cmd += f" --analoggain {gain:g}"
         return cmd
+
+    # ------------------------------------------------------------------ camera gain for Pi-lomar's own pictures
+
+    # The camera commands in pilomar_params.json that carry the gain. Darks, bias and flats get the same gain as
+    # the lights, so calibration frames always match. 'tracking' and 'auto' have no gain switch and are left alone
+    # (plate-solve pictures set their own gain in camera_command() above).
+    GAIN_COMMANDS = ("light", "dark", "bias", "flat", "darkflat")
+    GAIN_LIMITS = (1.0, 22.0)  # Pi HQ (IMX477) analogue gain; above about 22 the camera only multiplies digitally.
+    _GAIN_RE = re.compile(r"(--analoggain|--gain|(?<!\S)-ag)(\s+)([0-9]*\.?[0-9]+)")
+
+    @classmethod
+    def gain_in(cls, cmd) -> float | None:
+        """The gain written in one camera command, or None when it has no gain switch."""
+        m = cls._GAIN_RE.search(cmd) if isinstance(cmd, str) else None
+        return float(m.group(3)) if m else None
+
+    @classmethod
+    def with_gain(cls, cmd: str, gain: float) -> str:
+        """The same command with its gain switch set to gain (rpicam --analoggain, pilomarfits --gain, raspistill -ag)."""
+        return cls._GAIN_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{gain:g}", cmd)
+
+    def camera_gain(self) -> float | None:
+        """The gain Pi-lomar's light frames use now: from Parameters._CameraLightCommand."""
+        p = self.g.get("Parameters")
+        return self.gain_in(getattr(p, "_CameraLightCommand", None)) if p is not None else None
+
+    def set_camera_gain(self, gain: float) -> float:
+        """Change the gain of Pi-lomar's own pictures (lights, darks, bias, flats, dark flats) for the camera driver
+        in use, as if pilomar_params.json had been edited, but with no restart.
+
+        Works like Pi-lomar's own 'Set exposure time': CheckImageSet() asks 'Is this session complete?' when the
+        session has pictures, and a new session folder is started, because darks taken at the old gain don't match
+        lights at the new one. The file is saved at once, so the change survives a crash or power cut.
+        """
+        gain = float(gain)
+        lo, hi = self.GAIN_LIMITS
+        if not lo <= gain <= hi:
+            raise ValueError(f"gain must be between {lo:g} and {hi:g}")
+        if self.observation_running():
+            raise RuntimeError("stop the observation before changing the gain")
+        p = self._g("Parameters")
+        driver = getattr(p, "CameraDriver", None)
+        cmds = (getattr(p, "CameraCommands", None) or {}).get(driver)
+        if not isinstance(cmds, dict):
+            raise PilomarMissing(f"no camera commands for camera driver '{driver}'")
+        keys = [k for k in self.GAIN_COMMANDS if self.gain_in(cmds.get(k)) is not None]
+        if "light" not in keys:
+            raise RuntimeError(f"the '{driver}' light command in pilomar_params.json has no gain switch to change")
+        old = self.gain_in(cmds["light"])
+        if old == gain and all(self.gain_in(cmds[k]) == gain for k in keys):
+            return gain
+        if not self._g("CheckImageSet")():
+            raise RuntimeError(f"gain left at {old:g}: the current session isn't complete")
+        for k in keys:
+            cmds[k] = self.with_gain(cmds[k], gain)
+        p.SetCameraDriver(driver)  # Reloads _CameraLightCommand, _CameraDarkCommand... from CameraCommands.
+        try:
+            p.SaveAttributes(p.ParamFileName)  # Pi-lomar's own save, as it does on exit.
+        except Exception as e:
+            self.log("platesolve: gain changed but pilomar_params.json not saved yet:", repr(e), level="warning")
+        # A new session folder, exactly as MenuSetExposureTime() does after a new exposure.
+        self._g("DefineSessionFolders")(self._g("ObsSession").Target.Name, self._g("CameraInUse").ExposureSeconds)
+        self._g("DocumentSession")()
+        try:
+            self._g("DriftTracker").Reset()
+        except PilomarMissing:
+            pass
+        self._gain_noted = None
+        self.note_session_gain()
+        self.log("platesolve: camera gain", old, "->", gain, "for", driver, "commands", ", ".join(keys))
+        return gain
+
+    def note_session_gain(self) -> None:
+        """Add 'Analogue gain' to the session's info.txt (Pi-lomar writes the rest of that file), once per session.
+
+        Pi-lomar rewrites info.txt whenever it starts a session folder, so this is also called after each light frame.
+        """
+        try:
+            gain = self.camera_gain()
+            path = Path(self._g("FolderHandler").PrepFile("session", "info.txt"))
+            if gain is None or getattr(self, "_gain_noted", None) == (path, gain):
+                return
+            lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+            lines = [ln for ln in lines if not ln.startswith("Analogue gain\t")] + [f"Analogue gain\t{gain:g}"]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self._gain_noted = (path, gain)
+        except Exception as e:  # A note only: never stop Pi-lomar's camera for it.
+            self.log("platesolve: could not note the gain in info.txt:", repr(e), level="warning")
 
     def capture(self, exposure_s: float, gain: float) -> tuple[Path, datetime]:
         """Take one picture with Pi-lomar's camera code. Returns (jpg, UTC at mid-exposure).
@@ -445,7 +534,8 @@ class PilomarAdapter:
         cam = self.g.get("CameraInUse")
         return {"exposure_s": getattr(cam, "ExposureSeconds", None),
                 "batch_size": getattr(p, "BatchSize", None),
-                "control_batch_size": getattr(p, "ControlBatchSize", None)}
+                "control_batch_size": getattr(p, "ControlBatchSize", None),
+                "gain": self.camera_gain()}
 
     def press_key(self, key: str) -> None:
         """Queue a key for Pi-lomar's observation screen (x = stop, p = preview...)."""
@@ -633,6 +723,7 @@ def light_frame_done() -> None:
     """Pi-lomar's camera thread has just saved a light frame. Plate-solve guiding (guiding.py) may solve a copy
     in the background, or make its Tune now, before the next frame starts. Returns at once when guiding is off."""
     if _service is not None:
+        _service.adapter.note_session_gain()  # Cheap: writes only when the session or gain is new.
         try:
             _service.guider.frame_done()
         except Exception as e:

@@ -858,8 +858,11 @@ class PlateSolveService:
         j.console.answer(text)
 
     def apply_session(self, job, exposure_s=None, batch_size=None, control_batch_size=None,
-                      session_complete: bool = False) -> dict:
-        """Change exposure and batch sizes through Pi-lomar's own options 6, 7 and 8.
+                      session_complete: bool = False, gain=None) -> dict:
+        """Change gain, exposure and batch sizes; the last three through Pi-lomar's own options 6, 7 and 8.
+
+        Gain goes first: like a new exposure it starts a new session folder, so a new exposure after it finds an
+        empty session and isn't asked about twice.
 
         Their own questions are answered from the form; Pi-lomar's own checks (limits, 'Is this session
         complete?') still apply. 'Session complete' is only answered yes when the page said so; otherwise
@@ -867,6 +870,8 @@ class PlateSolveService:
         """
         now = self.adapter.session_settings()
         complete = [("Is this session complete", "y")] if session_complete else []
+        if gain is not None and float(gain) != (now.get("gain") or 0):
+            self.remote.run(job, self.adapter.set_camera_gain, float(gain), scripted=list(complete))
         if exposure_s is not None and float(exposure_s) != float(now["exposure_s"] or 0):
             self.run_pilomar(job, "SetExposureTime",
                              scripted=complete + [("New exposure time", f"{float(exposure_s):g}")])
@@ -877,7 +882,8 @@ class PlateSolveService:
             self.run_pilomar(job, "SetControlBatchSize",
                              scripted=[("Control batch size", str(int(control_batch_size)))])
         after = self.adapter.session_settings()
-        job.message = (f"Exposure {after['exposure_s']:g} s, light batch {after['batch_size']}, "
+        gain_text = f" at gain {after['gain']:g}" if after.get("gain") is not None else ""
+        job.message = (f"Exposure {after['exposure_s']:g} s{gain_text}, light batch {after['batch_size']}, "
                        f"control batch {after['control_batch_size']}")
         return after
 

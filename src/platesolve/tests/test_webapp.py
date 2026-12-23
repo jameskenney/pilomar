@@ -226,6 +226,39 @@ class WebAppTest(WebTest):
         self.assertEqual(self.status()["session"]["exposure_s"], 20.0)
         self.assertEqual(self.post("session", {"exposure_s": "abc"})[0], 409)
 
+    def test_gain_and_exposure_from_the_form(self):
+        self.assertEqual(self.status()["session"]["gain"], 16.0)
+        code, body = self.post("session", {"exposure_s": "10", "gain": "8"})
+        self.assertEqual(code, 202, body)
+        self.assertTrue(self.service.jobs.wait(5))
+        j = self.service.jobs.current
+        self.assertEqual(j.state, "done", j.log)
+        self.assertIn("gain 8", j.message)
+        st = self.status()["session"]
+        self.assertEqual((st["gain"], st["exposure_s"]), (8.0, 10.0))
+        self.assertIn("--analoggain 8 ", self.g["Parameters"]._CameraDarkCommand)  # Darks match the lights.
+
+    def test_gain_asks_whether_the_session_is_complete_on_the_page(self):
+        g = self.g
+
+        def check_image_set():  # Pi-lomar's CheckImageSet(), asking with input() as the real one does.
+            return input("Is this session complete? [y/N]").lower().startswith("y")
+        g["CheckImageSet"] = check_image_set
+        self.post("session", {"gain": "1"})
+        j = self.wait_prompt()
+        self.assertIn("session complete", j["prompt"])
+        self.post("answer", {"job": j["id"], "text": "n"})
+        self.assertTrue(self.service.jobs.wait(5))
+        self.assertEqual(self.service.jobs.current.state, "failed")
+        self.assertEqual(self.status()["session"]["gain"], 16.0)
+        self.post("session", {"gain": "1", "session_complete": True})  # Ticked on the page: answered for you.
+        self.assertTrue(self.service.jobs.wait(5))
+        self.assertEqual(self.status()["session"]["gain"], 1.0)
+        self.assertEqual(self.post("session", {"gain": "40"})[0], 202)  # Refused inside the job, plainly.
+        self.assertTrue(self.service.jobs.wait(5))
+        self.assertEqual(self.service.jobs.current.state, "failed")
+        self.assertIn("between 1 and 22", self.service.jobs.current.message)
+
     def test_observation_from_the_page_and_stop_the_pilomar_way(self):
         code, body = self.post("observe")
         self.assertEqual(code, 202, body)

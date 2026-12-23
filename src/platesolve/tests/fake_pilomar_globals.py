@@ -59,6 +59,31 @@ class Params:
                                        "--denoise off --shutter {&shutter}")
         self.LocationList = {}
         self.evaluated = 0
+        # Like pilomar_params.json's CameraCommands (Pi-lomar 1.3.0 rpicam-still set, shortened).
+        rp = "rpicam-still --output {&output} --timeout 1 --denoise off"
+        self.CameraCommands = {"rpicam-still": {
+            "light": rp + " --analoggain 16.0 --shutter {&shutter}",
+            "dark": rp + " --analoggain 16.0 --shutter {&shutter}",
+            "bias": rp + " --analoggain 16.0 --shutter {&shutter}",
+            "flat": rp + " --analoggain 16.0",
+            "darkflat": rp + " --analoggain 16.0 --shutter {&shutter}",
+            "auto": rp,
+            "tracking": rp + " --shutter {&shutter}",
+            "rawswitch": "--raw"}}
+        self.CameraDriver = "rpicam-still"
+        self.ParamFileName = None
+        self.saves = 0
+        self.SetCameraDriver(self.CameraDriver)
+
+    def SetCameraDriver(self, driver):
+        c = self.CameraCommands[driver]
+        self.CameraDriver = driver
+        self._CameraLightCommand, self._CameraDarkCommand = c["light"], c["dark"]
+        self._CameraBiasCommand, self._CameraFlatCommand = c["bias"], c["flat"]
+        self._CameraDarkFlatCommand = c["darkflat"]
+
+    def SaveAttributes(self, filename):
+        self.saves += 1
 
     def EvaluateHomeLocation(self):
         self.evaluated += 1

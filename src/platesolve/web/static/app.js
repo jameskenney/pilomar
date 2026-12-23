@@ -403,6 +403,8 @@ function renderObserve(st) {
   const form = $("session-form");
   if (!sessionDirty && !form.contains(document.activeElement)) {
     if (ses.exposure_s !== undefined && ses.exposure_s !== null) $("s-exposure").value = ses.exposure_s;
+    if (ses.gain !== undefined && ses.gain !== null) $("s-gain").value = ses.gain;
+    $("s-gain-preset").value = "";
     if (ses.batch_size !== undefined && ses.batch_size !== null) $("s-batch").value = ses.batch_size;
     if (ses.control_batch_size !== undefined && ses.control_batch_size !== null) $("s-control").value = ses.control_batch_size;
   }
@@ -495,7 +497,8 @@ function renderStatusItems(st) {
   const gd = st.guiding;
   setText("st-guide", !gd ? "–" : !gd.enabled ? "Off" : !gd.active ? "On, waiting"
     : gd.last ? `Active · off ${fmt(gd.last.sep_deg * 60, 1)}′` : "Active");
-  setText("st-exp", ses.exposure_s !== undefined && ses.exposure_s !== null ? `${ses.exposure_s} s` : "–");
+  setText("st-exp", ses.exposure_s !== undefined && ses.exposure_s !== null
+    ? `${ses.exposure_s} s` + (ses.gain !== undefined && ses.gain !== null ? ` · gain ${ses.gain}` : "") : "–");
 }
 
 function setLink(ok) {
@@ -771,14 +774,15 @@ document.addEventListener("DOMContentLoaded", () => {
   $("obs-start").onclick = async () => {
     const ses = (status && status.session) || {};
     const t = status && status.target;
-    const text = `Begin observing ${t ? t.name : "the current target"}: ${ses.batch_size ?? "?"} light frames of ${ses.exposure_s ?? "?"} s?`;
+    const text = `Begin observing ${t ? t.name : "the current target"}: ${ses.batch_size ?? "?"} light frames of ${ses.exposure_s ?? "?"} s` + (ses.gain !== undefined && ses.gain !== null ? ` at gain ${ses.gain}` : "") + "?";
     if (await askYes(text, "Begin")) post("observe");
   };
   $("obs-stop").onclick = () => post("stop");
   $("session-form").oninput = () => { sessionDirty = true; };
+  $("s-gain-preset").onchange = (e) => { if (e.target.value) { $("s-gain").value = e.target.value; sessionDirty = true; } };
   $("session-form").onsubmit = async (e) => {
     e.preventDefault();
-    const r = await post("session", { exposure_s: $("s-exposure").value, batch_size: $("s-batch").value,
+    const r = await post("session", { exposure_s: $("s-exposure").value, gain: $("s-gain").value, batch_size: $("s-batch").value,
                                       control_batch_size: $("s-control").value });
     if (r) sessionDirty = false;
   };
