@@ -1208,7 +1208,7 @@ class hardware(attributemaster):
     """ Class defining the hardware. """
     
     RASPISTILL_SYSTEMS = ['wheezy','jessie','stretch','buster'] # These all came with raspistill for camera support.
-    SUPPORTED_SYSTEMS = ['3/buster/32','4/buster/32',
+    SUPPORTED_SYSTEMS = ['3/buster/32','4/buster/32','3/bookworm/64',
                          '4/bookworm/64','CM4/bookworm/64','4/trixie/64',
                          '5/bookworm/64','5/trixie/64'] # The software is designed to run under these hardware/os combinations.
 

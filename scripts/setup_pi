@@ -1,0 +1,89 @@
+#!/bin/bash
+# ####################################################################
+# script: setup_pi
+# Sets up a fresh Raspberry Pi (3B, 4B or 5B) with Raspberry Pi OS Bookworm 64bit, Lite or desktop, for Pi-lomar
+# with a Pico 2 / TMC2209 board, then copies the settings and star catalogue from a Pi-lomar that already works.
+#
+#   scripts/setup_pi --from 192.168.1.119               50mm lens, settings copied from that Pi
+#   scripts/setup_pi --from 192.168.1.119 --imx477      the same, for a camera that isn't detected by itself (Arducam)
+#   scripts/setup_pi                                    no copying: Pi-lomar asks for everything on its first start
+#
+# Safe to run again. Nothing on the other Pi is changed. Reboot afterwards.
+# ####################################################################
+set -eu
+FROM="" ; IMX477=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --from) FROM="${2:?--from needs an address}"; shift 2 ;;
+        --imx477) IMX477=1; shift ;;
+        *) sed -n '3,13p' "$0"; exit 1 ;;
+    esac
+done
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+CONFIG=/boot/firmware/config.txt
+say() { echo; echo "== $*"; }
+
+. /etc/os-release
+[ "$VERSION_CODENAME" = bookworm ] && [ "$(getconf LONG_BIT)" = 64 ] || {
+    echo "This needs Raspberry Pi OS (Legacy, 64-bit), which is Bookworm. This is: $PRETTY_NAME, $(getconf LONG_BIT) bit."; exit 1; }
+[ "$(id -un)" = pi ] || { echo "Log in as the user 'pi': Pi-lomar expects /home/pi."; exit 1; }
+if pgrep -f "[p]ilomar.py" >/dev/null; then echo "Pi-lomar is running. Exit it with x first."; exit 1; fi
+
+say "1 of 5: programs (the longest step)"
+sudo apt-get update
+sudo apt-get full-upgrade -y
+sudo apt-get install -y git tmux i2c-tools python3-skyfield python3-opencv python3-astroalign python3-pandas \
+    python3-astropy python3-serial python3-tz python3-requests python3-pil python3-gpiozero python3-libgpiod \
+    astrometry.net astrometry-data-2mass-08-19
+sudo apt-get install -y --no-install-recommends python3-picamera2
+python3 -c "import RPi.GPIO" 2>/dev/null || sudo apt-get install -y python3-rpi.gpio
+command -v rpicam-still >/dev/null || sudo apt-get install -y rpicam-apps-lite
+sudo apt-get clean
+
+say "2 of 5: swap space"
+if [ "$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)" -lt 1900 ] && [ -f /etc/dphys-swapfile ]; then
+    sudo sed -i -E '/^#?CONF_(SWAPSIZE|MAXSWAP)=/d' /etc/dphys-swapfile
+    printf 'CONF_SWAPSIZE=2048\nCONF_MAXSWAP=2048\n' | sudo tee -a /etc/dphys-swapfile >/dev/null
+    sudo systemctl restart dphys-swapfile
+    echo "Little memory on this Pi: swap set to 2 GB."
+else
+    echo "Left alone."
+fi
+
+say "3 of 5: serial port and camera"
+sudo raspi-config nonint do_serial_cons 1      # No login prompt on the port the Pico uses.
+sudo raspi-config nonint do_serial_hw 0        # Port on.
+if [ "$IMX477" = 1 ]; then
+    [ -f "$CONFIG.before_pilomar" ] || sudo cp "$CONFIG" "$CONFIG.before_pilomar"
+    sudo sed -i 's/^camera_auto_detect=1/camera_auto_detect=0/' "$CONFIG"
+    grep -q '^dtoverlay=imx477' "$CONFIG" || printf '\n[all]\ndtoverlay=imx477\n' | sudo tee -a "$CONFIG" >/dev/null
+fi
+echo "Done."
+
+say "4 of 5: settings and star catalogue"
+mkdir -p "$HERE/data/platesolve" "$HERE/log" "$HERE/temp"
+chmod +x "$HERE/src/pilomar" "$HERE/src/pilomar.py"
+if [ -f "$HERE/data/pilomar_params.json" ]; then
+    echo "This Pi already has settings: kept as they are."
+elif [ -n "$FROM" ]; then
+    NEW="$(mktemp -d)"
+    echo "Copying from $FROM. Type THAT Pi's password if asked:"
+    # shellcheck disable=SC2016
+    ssh -o StrictHostKeyChecking=accept-new "pi@$FROM" 'cd ~/pilomar-dev/data && for f in pilomar_params.json \
+        pilomar_params.backup_50mm.json platesolve/config.json old_50mm/config.json old_50mm/platesolve/config.json \
+        hip_main.dat hip_main.dat.gz *hipparcos*.pkl *hipparcos*.pickle *hipparcos*.cache; do [ -f "$f" ] && echo "$f"; done \
+        | tar cf - -T -' | tar xf - -C "$NEW"
+    python3 "$HERE/scripts/settings_50mm.py" "$NEW" "$HERE/data"
+    rm -rf "$NEW"
+else
+    echo "No --from address, so nothing was copied."
+fi
+if [ ! -s "$HERE/data/hip_main.dat" ] && [ ! -s "$HERE/data/hip_main.dat.gz" ]; then
+    curl -fL --retry 3 -o "$HERE/data/hip_main.dat" https://vizier.cfa.harvard.edu/ftp/cats/I/239/hip_main.dat \
+        || { rm -f "$HERE/data/hip_main.dat"; echo "Star catalogue download failed: Pi-lomar will try again itself."; }
+fi
+
+say "5 of 5: the 'pilomar' command"
+grep -q "^alias pilomar=" ~/.bashrc || echo "alias pilomar='tmux new -A -s dev $HERE/src/pilomar'" >> ~/.bashrc
+
+say "Finished. Now reboot:  sudo reboot"
