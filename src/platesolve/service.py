@@ -48,7 +48,7 @@ class PlateSolveService:
         self.cfg = settings.load(adapter.project_root, adapter.data_root)
         self.gate = Gate()  # Who may move the motors right now: the terminal or one web job (jobs.py).
         self.jobs = JobRunner(self.gate, logger=lambda text: adapter.log(text))  # Web jobs; their output also goes to Pi-lomar's log.
-        self.focus_meter = None  # The live focus meter's readings, for the web page.
+        self.live = None  # The Focus tab's live picture (live_view.py).
         from .remote_io import RemoteIO
         self.remote = RemoteIO()  # Answers Pi-lomar's input() questions from the web page in web jobs.
         self.last_solution: dict | None = None  # Shown on the web page and in Plate solving status.
@@ -891,10 +891,10 @@ class PlateSolveService:
         finally:
             self.guider.finish()  # Normally done by Pi-lomar's tracking_stopped hook already; harmless twice.
 
-    # ------------------------------------------------------------------ live focus meter
+    # ------------------------------------------------------------------ focusing
 
     def focus_live(self, job=None, on_update=None, stop=None) -> dict:
-        """Stream pictures and measure star width until stopped (Stop on the page, Enter at the terminal).
+        """The terminal's focus meter: stream pictures and measure star width until stopped with Enter.
 
         Point at a part of the sky with plenty of stars first. Turn the focus ring slowly and watch the width
         fall; when it starts rising again you've passed the best point: come back to the 'best' value.
@@ -913,11 +913,9 @@ class PlateSolveService:
         cam, why = fm.open_camera(self.adapter, float(exposure), gain, bool(c.get("stream", True)))
         meter = fm.FocusMeter(cam.name)
         meter.exposure_s = float(exposure)
-        self.focus_meter = meter
         print(f"Focus meter: {cam.name}, {exposure:g} s at gain {gain:g}.")
         if why:
             print(why)
-        next_frame = 0.0
         try:
             while time.monotonic() < limit:
                 if stop is not None and stop.is_set():
@@ -925,9 +923,8 @@ class PlateSolveService:
                 check_cancel(job)
                 image = cam.grab()
                 reading = fm.measure(image)
-                meter.image = image
                 meter.add(reading)
-                if auto is not None and not meter.steps.busy:
+                if auto is not None:
                     longer = auto.vote(reading)
                     if longer is not None:
                         cam.set_exposure(longer)
@@ -937,16 +934,6 @@ class PlateSolveService:
                     job.message = meter.line().strip()
                 if on_update:
                     on_update(meter)
-                if time.monotonic() < next_frame:
-                    continue                 # The pictures for the page are the slow part: about one a second.
-                next_frame = time.monotonic() + 0.8
-                if reading.stars:
-                    meter.crop = fm.star_crop(image, max(reading.stars, key=lambda st: st.flux))  # Brightest.
-                try:
-                    meter.frame = fm.frame_preview(image, reading)   # The live view on the Focus tab.
-                    meter.frame_n += 1
-                except Exception as e:                              # Never let the picture stop the meter.
-                    print(f"Focus meter: live view picture failed: {e}")
         finally:
             cam.close()
         st = meter.state()
@@ -954,29 +941,47 @@ class PlateSolveService:
             print(f"Best star width {st['best_px']:.2f} px (reading #{st['best_n']} of {st['n']}).")
         return st
 
-    def focus_running(self) -> bool:
-        j = self.jobs.current
-        return bool(j and j.state == "running" and j.name == "Focus meter")
+    def live_view(self, job=None) -> None:
+        """The Focus tab: show what the camera sees until Stop is pressed."""
+        if self.adapter.observation_running():
+            raise RuntimeError("an observation is using the camera; stop it first")
+        from . import focus as fm, live_view as lv
+        c = self.cfg["pilomar"].get("focus", {})
+        fixed = c.get("exposure_s")
+        auto = None if fixed else lv.Exposure()
+        exposure = float(fixed) if fixed else auto.seconds
+        limit = time.monotonic() + 60 * float(c.get("max_minutes", 30))
+        self.live = view = lv.LiveView()
+        cam, why = fm.open_camera(self.adapter, exposure, float(c.get("gain", 16.0)), bool(c.get("stream", True)))
+        if why:
+            print(why)
+        try:
+            while time.monotonic() < limit:
+                check_cancel(job)
+                gray = lv.green(cam.grab())
+                view.show(gray)
+                new = auto.judge(gray, view.centre) if auto is not None else None
+                if new is not None:
+                    cam.set_exposure(new)
+                time.sleep(0.05)             # Very short exposures: leave the Pi some time for Pi-lomar.
+        finally:
+            cam.close()
+            view.close()
 
     def focus_state(self) -> dict | None:
-        """Just the focus meter, for the Focus tab to ask for several times a second (status() does much more)."""
-        meter = self.focus_meter
-        return None if meter is None else dict(meter.state(), running=self.focus_running())
+        """Just the live picture's state, for the Focus tab to ask for several times a second."""
+        j = self.jobs.current
+        running = bool(j and j.state == "running" and j.name == "Focus")
+        return None if self.live is None else dict(self.live.state(), running=running)
 
-    def focus_step(self, turned: str) -> dict:
-        """Step-by-step focusing: measure after turning 'left' or 'right', or 'none'; 'clear' starts again."""
-        meter = self.focus_meter
-        if meter is None or not self.focus_running():
+    def focus_zoom(self, x: float | None, y: float | None) -> dict:
+        """Zoom in on the star at (x, y), fractions of the picture; without them, back to the whole picture."""
+        if self.live is None:
             raise RuntimeError("press Start on the Focus tab first")
-        if turned == "clear":
-            meter.steps.clear()
-            meter.best_patch = None
-        elif turned not in ("left", "right", "none"):
-            raise ValueError("turned must be left, right, none or clear")
-        elif meter.steps.busy:
-            raise RuntimeError("still measuring: wait for it to finish")
+        if x is None or y is None:
+            self.live.zoom_out()
         else:
-            meter.steps.start({"left": -1, "right": 1, "none": 0}[turned], meter.exposure_s)
+            self.live.zoom(x, y)
         return self.focus_state()
 
     def status(self) -> dict:

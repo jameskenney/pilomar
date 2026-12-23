@@ -20,8 +20,7 @@ Where the pictures come from
        (slower, a reading every few seconds). With Pi-lomar's camera disabled these are simulated star fields,
        which is enough to try the meter indoors.
 
-Two ways to use it: watch the live number while turning, or measure step by step with hands off
-(focus_steps.py), which shows for certain where best focus is.
+Used by the terminal's Live focus meter. The web page's Focus tab only shows the picture (live_view.py).
 """
 from __future__ import annotations
 
@@ -32,8 +31,6 @@ from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
-
-from .focus_steps import Steps
 
 
 # ---------------------------------------------------------------------- measuring
@@ -217,79 +214,6 @@ def measure(image: np.ndarray, max_stars: int = 8, saturation: float | None = No
     return Reading(width, stars, bg, noise, skipped)
 
 
-def star_crop(image: np.ndarray, star: StarWidth, size: int = 48, scale: int = 5) -> bytes:
-    """A blown-up JPEG of one star, stretched so its shape is easy to see on a phone."""
-    return crop_at(image, star.x, star.y, size, scale)
-
-
-def crop_at(image: np.ndarray, x: float, y: float, size: int = 48, scale: int = 5) -> bytes:
-    """A blown-up, stretched JPEG of the square around (x, y) in picture pixels."""
-    gray = _gray(image)
-    h, w = gray.shape
-    half = size // 2
-    x0, y0 = int(round(x)) - half, int(round(y)) - half
-    crop = np.zeros((size, size), np.float32)
-    sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x0 + size), min(h, y0 + size)
-    crop[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = gray[sy0:sy1, sx0:sx1]
-    lo, hi = float(np.percentile(crop, 20)), float(crop.max())
-    img = np.clip((crop - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.5 * 255
-    img = cv2.resize(img.astype(np.uint8), (size * scale, size * scale), interpolation=cv2.INTER_NEAREST)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return buf.tobytes() if ok else b""
-
-
-def star_patch(image: np.ndarray, star: StarWidth, size: int = 48) -> tuple[np.ndarray, float]:
-    """The square around a star, above its own sky, with the star's total light: for the now/best comparison."""
-    gray = _gray(image)
-    h, w = gray.shape
-    x0, y0 = int(round(star.x)) - size // 2, int(round(star.y)) - size // 2
-    out = np.zeros((size, size), np.float32)
-    sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x0 + size), min(h, y0 + size)
-    if sx1 > sx0 and sy1 > sy0:
-        cut = gray[sy0:sy1, sx0:sx1]
-        out[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = cut - float(np.percentile(cut, 25))
-    return out, max(star.flux, 1.0)
-
-
-def patch_jpeg(patch: tuple[np.ndarray, float], like: tuple[np.ndarray, float], scale: int = 5) -> bytes:
-    """A star patch, enlarged, on the brightness scale of 'like'. Both are taken per unit of the star's light,
-    so the same star out of focus looks bigger and dimmer, whatever the exposure (or if the star changed)."""
-    data, flux = patch
-    top = max(float(like[0].max()) / like[1], 1e-9)
-    img = np.clip(data / flux / top, 0, 1) ** 0.5 * 255
-    img = cv2.resize(img.astype(np.uint8), None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
-    return buf.tobytes() if ok else b""
-
-
-def frame_preview(image: np.ndarray, reading: "Reading | None" = None, factor: int = 3) -> bytes:
-    """The whole picture as a JPEG for the page: shrunk, stretched so faint stars show, measured stars circled.
-
-    Shrinking keeps the brightest pixel of each factor x factor block rather than averaging, so a sharp star
-    stays a bright point instead of fading away; out of focus it shows as a bigger, fainter disc.
-    """
-    gray = _gray(image)
-    if reading is not None and reading.noise > 0:
-        bg, noise = reading.background, reading.noise
-    else:
-        bg, noise = _sky(gray)
-    gray = cv2.medianBlur(gray, 3)              # Hot pixels and single-pixel noise out; stars stay.
-    h, w = gray.shape
-    h2, w2 = h - h % factor, w - w % factor
-    # The brightest pixel of each block: a factor x factor maximum filter, then every factor-th pixel.
-    small = cv2.dilate(gray, np.ones((factor, factor), np.uint8))[factor // 2:h2:factor, factor // 2:w2:factor]
-    lo = bg + 2.0 * noise                       # Just above the sky, so the background goes dark.
-    hi = max(float(np.percentile(small, 99.95)), lo + 10 * noise)
-    img = (np.clip((small - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.5 * 255).astype(np.uint8)
-    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    if reading is not None:
-        for st in reading.stars:
-            r = max(8, int(st.length_px / factor) + 6)
-            cv2.circle(img, (int(st.x / factor), int(st.y / factor)), r, (80, 200, 80), 1, cv2.LINE_AA)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    return buf.tobytes() if ok else b""
-
-
 # ---------------------------------------------------------------------- the meter's state
 
 def bar(width_px: float | None, cells: int = 20) -> str:
@@ -314,19 +238,12 @@ class FocusMeter:
         self.best_n: int = 0
         self.latest: Reading | None = None
         self.started = time.time()
-        self.crop: bytes = b""
-        self.frame_n = 0                 # Goes up with each new live picture.
-        self.frame: bytes = b""          # The whole picture, for the page's live view.
-        self.image: np.ndarray | None = None   # The latest picture itself, for enlarging any spot on request.
         self.locked: list[tuple[float, float]] = []   # The stars being followed, where last seen.
         self.status = "ok"         # 'ok', 'moving' (stars smeared or jumped) or 'lost' (followed stars gone).
         self.misses = 0            # Pictures in a row the followed stars weren't found.
         self.passed_at: int = 0    # Reading number when 'passed best focus' was last shown.
         self.elongs: list[float] = []   # Star length/width of recent counted pictures: the usual smear.
-        self.steps = Steps()                    # Step-by-step measurements (focus_steps.py).
         self.exposure_s = 0.0
-        self.now_patch = None                   # The brightest measured star now...
-        self.best_patch = None                  # ...and at its sharpest: shown side by side.
         self.shifts: list[np.ndarray] = []   # How far the view moved between recent counted pictures.
 
     AGREE = 0.4      # A reading counts towards 'best' only within 40% of the reading before it.
@@ -392,12 +309,6 @@ class FocusMeter:
     def add(self, r: Reading) -> dict:
         self.latest = r
         self.status, width = self._follow(r)
-        good = width if self.status == "ok" else None
-        if good is not None and self.image is not None and r.stars:
-            self.now_patch = star_patch(self.image, max(r.stars, key=lambda st: st.flux))
-        step = self.steps.feed(good)
-        if step is not None and step is self.steps.best():
-            self.best_patch = self.now_patch
         if self.status != "ok":
             # Not counted: a smeared or bumped picture reads wide, and other stars aren't comparable.
             return self.state()
@@ -412,8 +323,6 @@ class FocusMeter:
                 and abs(r.width_px - prev) <= self.AGREE * prev
                 and (self.best is None or r.width_px < self.best)):
             self.best, self.best_n = r.width_px, len(self.readings)
-            if not self.steps.points:
-                self.best_patch = self.now_patch
         return self.state()
 
     def trend(self) -> str:
@@ -511,9 +420,6 @@ class FocusMeter:
             "n": len(self.readings),
             "width_px": None if r is None else r.width_px,
             "smooth_px": self.smooth(),
-            "frame": bool(self.frame),
-            "frame_n": self.frame_n,
-            "image_size": None if self.image is None else [int(self.image.shape[1]), int(self.image.shape[0])],
             "stars": 0 if r is None else len(r.stars),
             "best_px": self.best,
             "best_n": self.best_n,
@@ -523,8 +429,6 @@ class FocusMeter:
             "note": "" if r is None else r.note,
             "source": self.source,
             "exposure_s": self.exposure_s,
-            "steps": self.steps.state(),
-            "pair": self.now_patch is not None and self.best_patch is not None,
             "started": round(self.started * 1000),
             "elapsed_s": round(time.time() - self.started),
         }

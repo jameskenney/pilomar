@@ -172,53 +172,22 @@ html.night .stop { color: var(--sky); }
 
 .credits { color: var(--ink-2); font-size: .78rem; text-align: center; padding: 1rem 1.25rem; max-width: 60ch; margin: 0 auto; }
 
-/* ---- live focus meter ---- */
-.focus-view { padding: 1.25rem; max-width: 900px; margin: 0 auto; }
-.focus-live { margin: 0; display: grid; gap: .4rem; }
-.focus-live-box { position: relative; background: #000; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; min-height: 8rem; display: grid; place-items: center; }
-.focus-live-box img { width: 100%; height: auto; display: block; cursor: crosshair; }
-.focus-live-empty { color: var(--ink-2); padding: 2rem 1rem; text-align: center; }
-.focus-mark { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 2px solid var(--brass); border-radius: 50%; pointer-events: none; }
-.focus-buttons-top { grid-template-columns: 1fr 1fr; }
-.focus-panel { display: grid; gap: .9rem; }
-.focus-label { color: var(--ink-2); font-size: .9rem; }
-.focus-number { font-size: 2.6rem; font-weight: 700; line-height: 1; }
-.focus-number .unit { font-size: .45em; font-weight: 500; color: var(--ink-2); letter-spacing: 0; }
-.focus-trend { font-weight: 600; min-height: 1.4rem; }
-.focus-trend.good, .focus-verdict.good { color: var(--target); }
-.focus-verdict { font-size: clamp(1.4rem, 5.5vw, 1.8rem); font-weight: 700; line-height: 1.25; min-height: 2.5em; }
-.focus-verdict.better { color: var(--target); }
-.focus-verdict.passed { color: var(--sun); }
-.focus-verdict.wait { color: var(--ink-2); }
-.focus-steps { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: .6rem; }
-.focus-steps button { padding: 1rem .4rem; font-size: 1.05rem; min-height: 3.5rem; }
-.focus-v { margin: 0; display: grid; gap: .3rem; }
-.focus-v svg { width: 100%; height: auto; background: var(--sky-2); border: 1px solid var(--line); border-radius: var(--radius); }
-.focus-v text { fill: var(--ink-2); font-size: 11px; }
-.focus-v .you { fill: var(--brass); font-weight: 700; }
-.focus-v .grid { stroke: var(--line); stroke-width: 1; }
-.focus-v .curve { fill: none; stroke: var(--solve); stroke-width: 2; opacity: .7; }
-.focus-v .err { stroke: var(--ink-2); stroke-width: 1.5; }
-.focus-v circle { fill: var(--ink-2); }
-.focus-v circle.best { fill: var(--target); }
-.focus-v circle.last { fill: var(--brass); stroke: var(--ink); stroke-width: 2; }
-.focus-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
-.focus-pair .focus-star img { width: 100%; height: auto; aspect-ratio: 1; }
-.focus-now { display: grid; gap: .5rem; border-top: 1px solid var(--line); padding-top: .9rem; }
-.focus-help summary { cursor: pointer; padding: .4rem 0; }
-.focus-help ol { padding-left: 1.2rem; display: grid; gap: .4rem; }
-.focus-trend.better { color: var(--target); }
-.focus-trend.worse { color: var(--sun); }
-.focus-trend.passed { color: var(--sun); }
-.focus-trend.wait { color: var(--muted, #9aa4b2); font-style: italic; }
-.focus-bar { position: relative; height: 1.1rem; border-radius: 999px; background: var(--sky-2); border: 1px solid var(--line); overflow: hidden; }
-.focus-fill { height: 100%; width: 0; background: var(--brass); transition: width .3s ease-out; }
-.focus-best-mark { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px; background: var(--ink); }
-.focus-star { margin: 0; }
-.focus-star img { width: 160px; height: 160px; image-rendering: pixelated; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
-.focus-buttons { display: grid; gap: .6rem; flex: 1; min-width: 9rem; }
-.focus-buttons button { padding: .9rem 1rem; font-size: 1.1rem; }
-@media (prefers-reduced-motion: reduce) { .focus-fill { transition: none; } }
+/* ---- Focus: the live picture and one button ---- */
+.focus-view { padding: 1rem; max-width: 1400px; margin: 0 auto; display: grid; gap: .6rem; justify-items: center; }
+.focus-view[hidden] { display: none; }
+.focus-box { width: min(100%, calc((100vh - var(--header-h, 3.5rem) - var(--stopbar-h, 4.5rem) - 9.5rem) * 4 / 3)); min-width: min(100%, 18rem);
+  aspect-ratio: 4 / 3; background: #000; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: grid; place-items: center; }
+.focus-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.focus-box img[hidden] { display: none; }
+.focus-empty { color: var(--ink-2); padding: 1rem; text-align: center; }
+.focus-hint { min-height: 1.4em; text-align: center; }
+.focus-go { width: min(100%, 26rem); padding: 1rem; text-align: center; font-size: 1.2rem; min-height: 3.5rem; }
+@media (min-width: 900px) {   /* A laptop's window is short: hint and button share a line, so the picture gets the height. */
+  .focus-view { padding-block: .7rem; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center; }
+  .focus-box { grid-column: 1 / -1; width: min(100%, calc((100vh - var(--header-h, 3.5rem) - var(--stopbar-h, 4.5rem) - 6rem) * 4 / 3)); }
+  .focus-hint { justify-self: end; min-height: 0; padding-right: .5rem; }
+  .focus-go { grid-column: 2; width: 18rem; padding: .7rem; min-height: 3rem; }
+}
 @media (max-width: 480px) {
   .bar { gap: .4rem; padding: .6rem .75rem; }
   .wordmark { font-size: 1.1rem; white-space: nowrap; }
@@ -282,7 +251,7 @@ html.night .stop { color: var(--sky); }
    Responsive layout (tablet and desktop).
    Everything above is the phone layout and stays as it was; the rules below only add to it.
    Breakpoints: phone < 768 px, tablet 768-1099, desktop 1100-1599, large 1600+.
-   Observe and Focus go side by side from 900 px (tablet landscape and up); tablet portrait keeps
+   Observe goes side by side from 900 px (tablet landscape and up); tablet portrait keeps
    the picture full width above the controls.
    --header-h and --stopbar-h are measured by app.js so the fixed Stop bar never covers anything.
    ===================================================================================== */
@@ -301,7 +270,6 @@ html.night .stop { color: var(--sky); }
 .sto-rows dt { color: var(--ink-2); }
 .sto-rows dd { margin: 0; font-weight: 600; text-align: right; }
 #sto-note.bad { color: var(--stop); font-weight: 600; }
-.focus-side { display: grid; gap: .9rem; align-content: start; min-width: 0; }
 .menu-group h3 { margin: 0 0 .45rem; font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
 
 /* Status summary in the Stop bar: desktop only (phones keep the message and the Stop button). */
@@ -339,7 +307,7 @@ html.night .stop { color: var(--sky); }
   .grid { margin-top: 0; }
 }
 
-/* ---------------------------------------------------------------- side by side (900+): Observe, Focus */
+/* ---------------------------------------------------------------- side by side (900+): Observe */
 @media (min-width: 900px) {
   .observe-view { max-width: none; width: min(100%, 1400px); align-items: start;
     grid-template-columns: minmax(0, 13fr) minmax(20rem, 7fr);
@@ -354,15 +322,6 @@ html.night .stop { color: var(--sky); }
   .obs-latest figcaption { text-align: center; }
   .obs-latest-empty { min-height: 40vh; display: grid; place-items: center; border: 1px dashed var(--line); border-radius: var(--radius); }
   .cal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
-  .focus-view { max-width: none; width: min(100%, 1400px); }
-  .focus-panel { grid-template-columns: minmax(0, 13fr) minmax(20rem, 7fr); column-gap: 1.5rem; align-items: start; }
-  .focus-live { position: sticky; top: calc(var(--sticky-top, 0px) + 1rem); }
-  .focus-live-box { min-height: 45vh; }
-  /* With a picture the box hugs it, so tap positions and the circle mark line up exactly. */
-  .focus-live-box.has-frame { display: block; min-height: 0; width: fit-content; max-width: 100%; margin-inline: auto; }
-  .focus-live-box.has-frame img { width: auto; height: auto; max-width: 100%;
-    max-height: calc(100vh - var(--sticky-top, 0px) - var(--stopbar-h, 4.5rem) - 5rem); }
 }
 
 /* ---------------------------------------------------------------- desktop (1100+) */
@@ -396,10 +355,6 @@ html.night .stop { color: var(--sky); }
   .obs-progress { font-size: 1.4rem; }
   .obs-buttons button { padding-inline: .6rem; }
 
-  /* Focus: picture about 65%. */
-  .focus-panel { grid-template-columns: minmax(0, 13fr) minmax(22rem, 7fr); }
-  .focus-star img { width: 190px; height: 190px; }
-
   /* Pictures: more, larger thumbnails. */
   .pictures-view { grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .6rem; }
@@ -431,7 +386,6 @@ html.night .stop { color: var(--sky); }
   .sky-view { grid-template-columns: minmax(0, 1fr) minmax(24rem, 34rem); }
   #dial { width: min(100%, 1000px, max(300px, calc(100vh - var(--header-h, 3.5rem) - var(--stopbar-h, 4.5rem) - 10.5rem))); }
   .observe-view { grid-template-columns: minmax(0, 1fr) minmax(24rem, 32rem); }
-  .focus-panel { grid-template-columns: minmax(0, 1fr) minmax(24rem, 32rem); }
   .tools-view { grid-template-columns: minmax(0, 1fr) minmax(28rem, 46rem); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
   .status-items dd { max-width: 20rem; }
