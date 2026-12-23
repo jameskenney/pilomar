@@ -9843,8 +9843,12 @@ def CometDataAge():
     filedays = None
     if os.path.exists(filename): # The cache data exists, check its age.
         with open(filename,'r') as f:
-            line = f.readline() # Take 1st line as an example.
-            filedt = MctlStringToDatetime(line[81:89] + "000000") # YYYYMMDD portion of the record.
+            stamps = (line[81:89] for line in f) # YYYYMMDD portion of each record. The Minor Planet Center leaves it blank for some comets.
+            stamp = next((s for s in stamps if s.isdigit() and len(s) == 8),None) # Take the 1st dated line as an example.
+            if stamp is None: # The age only matters for the warning below, so don't stop for it.
+                MainLog.Log("Comet data cache has no dates in it, its age is not known.",level='warning',terminal=False)
+                return None
+            filedt = MctlStringToDatetime(stamp + "000000")
             filedays = round((NowUTC() - filedt).total_seconds() / (24 * 60 * 60),0)
             MainLog.Log("Comet data cache is from",filedt,",",filedays,"days old.",terminal=False)
             if filedays > 60: # After 2 months, consider refreshing the file.
