@@ -260,6 +260,7 @@ html.night .stop { color: var(--sky); }
 .ask { width: min(92vw, 30rem); }
 .ask-from { color: var(--ink-2); font-size: .85rem; }
 .ask-text { font-size: 1.15rem; font-weight: 600; margin: .3rem 0 .8rem; }
+.ask-help { color: var(--ink-2); }
 .ask-form { display: flex; gap: .4rem; margin-top: .6rem; }
 .ask-form input { flex: 1; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .7rem; color: var(--ink); }
 .ask-enter { width: 100%; margin-top: .6rem; text-align: center; color: var(--ink-2); }
