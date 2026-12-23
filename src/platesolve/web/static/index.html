@@ -275,8 +275,13 @@
   </dialog>
 
   <dialog id="ask" class="confirm ask">
-    <p class="ask-from">Pi-lomar asks</p>
+    <p id="ask-from" class="ask-from">Pi-lomar asks</p>
     <p id="ask-text" class="ask-text"></p>
+    <p id="ask-help" class="ask-help" hidden></p>
+    <div id="ask-go" class="confirm-row" hidden>
+      <button type="button" id="ask-cancel">Cancel</button>
+      <button type="button" id="ask-start" class="primary">Start</button>
+    </div>
     <div id="ask-yn" class="confirm-row">
       <button type="button" data-ans="n">No</button>
       <button type="button" data-ans="y" class="primary">Yes</button>
@@ -285,7 +290,7 @@
       <input id="ask-input" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200">
       <button type="submit" class="primary">Send</button>
     </form>
-    <button type="button" id="ask-enter" class="ask-enter">Press Enter (keep the default)</button>
+    <button type="button" id="ask-enter" class="ask-enter">Press Enter without typing</button>
     <button type="button" id="ask-tools" class="ask-enter">See Pi-lomar's output in Tools</button>
   </dialog>
 

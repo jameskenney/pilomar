@@ -586,6 +586,34 @@ function renderTools(st) {
 
 function promptKey(job) { return job ? `${job.id}|${job.prompt}|${job.log.length}` : ""; }
 
+// What the question box needs. "yn": Yes and No. "go": Pi-lomar only waits for Enter ("[RETURN] to begin: ",
+// "[ENTER] to continue", "<RETURN> to begin ('x' to quit)"), so one button and Cancel. "text": something to type.
+const GO_LABELS = { begin: "Start", continue: "Continue", repeat: "Repeat" };
+function askKind(prompt) {
+  if (/\[\s*y\s*\/\s*n\s*\]/i.test(prompt)) return { kind: "yn" };
+  const go = /[[<](?:RETURN|ENTER)[\]>]\s+to\s+(begin|continue|repeat)\b/i.exec(prompt);
+  if (go) return { kind: "go", label: GO_LABELS[go[1].toLowerCase()], quits: /'x' to quit/i.test(prompt) };
+  return { kind: "text", optional: /\bor RETURN\b/i.test(prompt) };
+}
+
+// The four calibration sets: the title and what to do first, in place of "[RETURN] to begin:". Exposures as
+// Pi-lomar's DarkSet, FlatSet, BiasSet and DarkFlatSet use them.
+function frameSetText(name, ses) {
+  const m = /^Take (dark flat|dark|flat|bias)\S* frame set/i.exec(name || "");
+  if (!m) return null;
+  const kind = m[1].toLowerCase();
+  const n = ses.control_batch_size;
+  const known = (v) => v !== undefined && v !== null;
+  const gain = known(ses.gain) ? ` at gain ${ses.gain}` : "";
+  const cap = " Put the lens cap on first.";
+  return {
+    title: `Take ${known(n) ? n + " " : ""}${kind} frame${n === 1 ? "" : "s"}`,
+    help: kind === "dark" ? (known(ses.exposure_s) ? `${ses.exposure_s} s each${gain}, to match your light frames.` : "") + cap
+      : kind === "flat" ? `Automatic exposure${gain}. Lens cap off, with an evenly lit white cover over the lens.`
+      : `Shortest exposure (1/1000 s)${gain}.` + cap,
+  };
+}
+
 function renderAsk(st) {
   const d = $("ask");
   const job = st.job;
@@ -595,11 +623,25 @@ function renderAsk(st) {
     if (d.open && (!asking || onTools)) d.close();
     return;
   }
-  $("ask-text").textContent = job.prompt;
-  const yn = /\[\s*y\s*\/\s*n\s*\]/i.test(job.prompt);
-  $("ask-yn").hidden = !yn;
-  $("ask-form").hidden = yn;
-  if (!d.open) { $("ask-input").value = ""; d.showModal(); }
+  const ask = askKind(job.prompt);
+  const set = ask.kind === "go" ? frameSetText(job.name, st.session || {}) : null;
+  setText("ask-from", set ? "Ready when you are" : ask.kind === "go" ? job.name : "Pi-lomar asks");
+  setText("ask-text", set ? set.title : ask.kind === "go" ? `${ask.label} when you're ready` : job.prompt);
+  $("ask-help").hidden = !set;
+  setText("ask-help", set ? set.help : "");
+  $("ask-yn").hidden = ask.kind !== "yn";
+  $("ask-go").hidden = ask.kind !== "go";
+  $("ask-form").hidden = ask.kind !== "text";
+  $("ask-enter").hidden = ask.kind !== "text";
+  $("ask-tools").hidden = !!set;  // Everything Pi-lomar printed for these is in the box already.
+  if (ask.kind === "go") setText("ask-start", ask.label);
+  setText("ask-enter", ask.optional ? "Leave it as it is" : "Press Enter without typing");
+  $("ask-cancel").dataset.quits = ask.quits ? "1" : "";
+  if (!d.open) {
+    $("ask-input").value = "";
+    d.showModal();
+    if (ask.kind === "go") $("ask-start").focus();
+  }
 }
 
 async function answerPrompt(text) {
@@ -608,6 +650,14 @@ async function answerPrompt(text) {
   answeredKey = promptKey(job);
   if ($("ask").open) $("ask").close();
   await post("answer", { job: job.id, text });
+}
+
+// Cancel: 'x' where Pi-lomar offers it, so the option ends its own way; otherwise the same as Stop.
+async function cancelPrompt() {
+  if ($("ask-cancel").dataset.quits) return answerPrompt("x");
+  answeredKey = promptKey(status && status.job);
+  if ($("ask").open) $("ask").close();
+  await post("stop");
 }
 
 async function runPilomar(key) {
@@ -786,6 +836,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("#ask-yn [data-ans]").forEach((b) => { b.onclick = () => answerPrompt(b.dataset.ans); });
   $("ask-form").onsubmit = (e) => { e.preventDefault(); answerPrompt($("ask-input").value); };
   $("ask-enter").onclick = () => answerPrompt("");
+  $("ask-start").onclick = () => answerPrompt("");
+  $("ask-cancel").onclick = cancelPrompt;
   $("ask-tools").onclick = () => { $("ask").close(); showView("tools"); };
   $("con-form").onsubmit = (e) => { e.preventDefault(); const v = $("con-input").value; $("con-input").value = ""; answerPrompt(v); };
   $("con-enter").onclick = () => answerPrompt("");
