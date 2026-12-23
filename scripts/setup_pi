@@ -62,7 +62,7 @@ echo "Done."
 
 say "4 of 5: settings and star catalogue"
 mkdir -p "$HERE/data/platesolve" "$HERE/log" "$HERE/temp"
-chmod +x "$HERE/src/pilomar" "$HERE/src/pilomar.py"
+chmod +x "$HERE/src/pilomar"
 if [ -f "$HERE/data/pilomar_params.json" ]; then
     echo "This Pi already has settings: kept as they are."
 elif [ -n "$FROM" ]; then
