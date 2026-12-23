@@ -239,8 +239,9 @@ html.night .stop { color: var(--sky); }
 .session-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; align-items: end; }
 .session-form label { display: grid; gap: .3rem; color: var(--ink-2); font-size: .9rem; }
 .session-form .field { display: flex; align-items: center; gap: .35rem; }
-.session-form select { width: 100%; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .5rem; color: var(--ink); font-size: 1rem; }
+.session-form select { width: 100%; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .5rem; color: var(--ink); font-size: 1.05rem; line-height: normal; height: 100%; }
 .session-form input { width: 100%; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .7rem; color: var(--ink); font-size: 1.05rem; }
+.session-form input.pending { border-color: var(--brass); }
 .session-form .unit { color: var(--ink-2); }
 .session-form button { text-align: center; }
 .cal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .6rem; }

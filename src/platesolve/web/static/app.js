@@ -374,6 +374,34 @@ function pickFocusSpot(ev) {
 // ---------------------------------------------------------------- web app: Observe and Tools
 
 let sessionDirty = false;
+const SESSION_FIELDS = { "s-exposure": "exposure_s", "s-gain": "gain", "s-batch": "batch_size", "s-control": "control_batch_size" };
+
+// Settings typed in but not applied yet: compared with what Pi-lomar really uses, so typing the old value back
+// clears it, and a change that was refused still shows. A blank box means "leave it as it is".
+function pendingSettings() {
+  const ses = (status && status.session) || {};
+  return Object.keys(SESSION_FIELDS).filter((id) => {
+    const now = ses[SESSION_FIELDS[id]];
+    const v = $(id).value.trim();
+    return now !== undefined && now !== null && v !== "" && Number(v) !== Number(now);
+  });
+}
+
+function showPending() {
+  const job = status && status.job;
+  const applying = !!(job && job.state === "running" && job.name === "Session settings");
+  const pending = pendingSettings();
+  const b = $("s-apply");
+  b.classList.toggle("primary", pending.length > 0 && !applying);
+  setText("s-apply", applying ? "Applying…" : pending.length ? "Apply changes" : "Apply");
+  for (const id of Object.keys(SESSION_FIELDS)) $(id).classList.toggle("pending", pending.includes(id));
+  const preset = $("s-gain-preset");
+  if (document.activeElement !== preset) {  // Show the preset that matches the Gain box, if one does.
+    const match = [...preset.options].find((o) => o.value && Number(o.value) === Number($("s-gain").value));
+    preset.value = match ? match.value : "";
+  }
+  return pending.length > 0;
+}
 let answeredKey = "";
 
 function lightCount(text) { const m = /light=(\d+)/.exec(text || ""); return m ? Number(m[1]) : 0; }
@@ -401,13 +429,15 @@ function renderObserve(st) {
   if (document.activeElement !== $("guiding")) $("guiding").checked = !!gd.enabled;
   $("obs-guide").textContent = guideLine(gd, running);
   const form = $("session-form");
-  if (!sessionDirty && !form.contains(document.activeElement)) {
+  const applying = !!(job && job.state === "running" && job.name === "Session settings");
+  // Apply keeps the focus after a click: only a box being edited holds back the refresh.
+  if (!sessionDirty && !applying && (!form.contains(document.activeElement) || document.activeElement === $("s-apply"))) {
     if (ses.exposure_s !== undefined && ses.exposure_s !== null) $("s-exposure").value = ses.exposure_s;
     if (ses.gain !== undefined && ses.gain !== null) $("s-gain").value = ses.gain;
-    $("s-gain-preset").value = "";
     if (ses.batch_size !== undefined && ses.batch_size !== null) $("s-batch").value = ses.batch_size;
     if (ses.control_batch_size !== undefined && ses.control_batch_size !== null) $("s-control").value = ses.control_batch_size;
   }
+  showPending();
   document.querySelectorAll("#session-form button, [data-pilomar]").forEach((b) => { b.disabled = busyNow; });
   const fig = $("obs-latest");
   if (st.newest_picture) {
@@ -778,13 +808,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (await askYes(text, "Begin")) post("observe");
   };
   $("obs-stop").onclick = () => post("stop");
-  $("session-form").oninput = () => { sessionDirty = true; };
-  $("s-gain-preset").onchange = (e) => { if (e.target.value) { $("s-gain").value = e.target.value; sessionDirty = true; } };
+  $("session-form").oninput = (e) => {
+    if (e.target.id === "s-gain-preset" && e.target.value) $("s-gain").value = e.target.value;
+    sessionDirty = showPending();
+  };
   $("session-form").onsubmit = async (e) => {
     e.preventDefault();
     const r = await post("session", { exposure_s: $("s-exposure").value, gain: $("s-gain").value, batch_size: $("s-batch").value,
                                       control_batch_size: $("s-control").value });
     if (r) sessionDirty = false;
+    showPending();
   };
   document.querySelectorAll("#view-observe [data-pilomar]").forEach((b) => { b.onclick = () => runPilomar(b.dataset.pilomar); });
   document.querySelectorAll("#ask-yn [data-ans]").forEach((b) => { b.onclick = () => answerPrompt(b.dataset.ans); });
