@@ -180,6 +180,15 @@ class WebTest(unittest.TestCase):
             self.assertEqual(self.get("/picture?path=" + urllib.request.quote(bad))[0], 404, bad)
         self.assertEqual(json.loads(self.get("/api/session?dir=..")[2]), [])
 
+    def test_darks_saved_as_raw_files_only_are_counted(self):
+        self.service.goto(name="37.95 89.264", centre=False)
+        d = self.service.adapter.data_root / "campaign_m31_e10.0s" / "session_20261224031857" / "dark"
+        d.mkdir(parents=True)
+        for name in ("dark_1.dng", "dark_2.dng", "dark_2.jpg"):     # An older dark with both counts once.
+            (d / name).write_bytes(b"x")
+        sessions = json.loads(self.get("/api/pictures")[2])
+        self.assertEqual([s["folders"] for s in sessions if s["campaign"] == "m31_e10.0s"], [{"dark": 2}])
+
     def test_viewer_gets_a_1600px_copy(self):
         self.service.goto(name="37.95 89.264", centre=False)
         import cv2
