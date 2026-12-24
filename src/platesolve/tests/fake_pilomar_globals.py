@@ -49,6 +49,9 @@ class Folders:
 
 
 class Params:
+    TrajectoryWindow = 1200
+    UseDynamicTrajectoryPeriods = True
+
     def __init__(self):
         self.HomeLat, self.HomeLon = "35.47 N", "97.52 W"
         self.RequireRestart = False

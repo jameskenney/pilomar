@@ -50,6 +50,17 @@ class DecideTest(unittest.TestCase):
         corr, _, _ = decide(-0.4, 0.2, 0.35, 40.0, SCALE, DEFAULTS, big)
         self.assertIsNone(corr)
 
+    def test_an_unsteady_axis_doesnt_hold_up_the_other(self):
+        # 23 Dec, M31: azimuth 0.44 deg off on the sky at every solve while altitude kept changing.
+        _, _, big = decide(0.79, 0.16, 0.46, 56.9, SCALE, DEFAULTS, None)
+        corr, note, big = decide(0.81, 0.02, 0.45, 56.6, SCALE, DEFAULTS, big)
+        self.assertAlmostEqual(corr[0], 0.81 * 0.8)
+        _, _, big = decide(0.0, 0.4, 0.4, 40.0, SCALE, DEFAULTS, None)
+        corr, note, big = decide(0.5, 0.4, 0.55, 40.0, SCALE, DEFAULTS, big)
+        self.assertEqual(corr[0], 0.0)              # Azimuth is new: wait for the next solve...
+        self.assertAlmostEqual(corr[1], 0.32)       # ...altitude is confirmed.
+        self.assertIsNotNone(big)
+
     def test_never_more_than_max_deg(self):
         corr, note, _ = decide(2.0, 0.0, 1.5, 40.0, SCALE, DEFAULTS, None)
         self.assertIsNone(corr)
@@ -145,6 +156,13 @@ class GuiderTest(unittest.TestCase):
         self.assertTrue(log.exists())
         self.assertIn("Tune made", log.read_text())
 
+    def test_moves_are_planned_a_short_way_ahead_while_guiding(self):
+        p = self.g["Parameters"]
+        hooks.tracking_started()
+        self.assertEqual((p.TrajectoryWindow, p.UseDynamicTrajectoryPeriods), (DEFAULTS["plan_ahead_s"], False))
+        hooks.tracking_stopped()
+        self.assertEqual((p.TrajectoryWindow, p.UseDynamicTrajectoryPeriods), (1200, True))
+
     def test_off_means_nothing_happens(self):
         self.service.set_guiding(False)
         hooks.tracking_started()
@@ -218,6 +236,37 @@ class RateTest(unittest.TestCase):
         self.assertAlmostEqual(alt, 39.97, places=6)
         g.active = False
         self.assertEqual(g.rate_target(T()).AzAltDegrees(), (120.0, 40.0))
+
+
+    def test_new_speed_starts_after_the_moves_already_sent(self):
+        """21 and 23 Dec: a new speed was counted at once but reached the motors 20 minutes later, with a jump."""
+        g, datetime, timezone = self.make()
+        now = time.time()
+        g.rate, g.rate_t0, g.rate_base = (1e-4, 0.0), now - 600, (0.0, 0.0)
+        ends = now + 150
+        sent = [g.planned_offset(now + s)[0] for s in (0, 60, 120, 150)]     # Moves sent to the motors.
+        g.history = [(now - 600 + 60 * i, -3e-4 * 60 * i, 0.0) for i in range(8)]
+        g._update_rate(datetime.fromtimestamp(now, timezone.utc), 0.0, 0.0, 40.0, dict(DEFAULTS))
+        self.assertNotAlmostEqual(g.rate[0], 1e-4)
+        self.assertEqual(g.rate_t0, ends)
+        for s, was in zip((0, 60, 120, 150), sent):
+            self.assertAlmostEqual(g.offset_at(now + s)[0], was, places=9)   # Still what the motors were told...
+        self.assertAlmostEqual(g.offset_at(ends + 0.01)[0], sent[-1], places=4)     # ...no step where they join...
+        self.assertAlmostEqual(g.offset_at(ends + 100)[0], sent[-1] + 100 * g.rate[0], places=6)   # ...then the new one.
+
+    def test_guiding_switched_on_late_waits_for_the_moves_already_sent(self):
+        g, datetime, timezone = self.make()
+        g.active = False
+        g.get_cfg = lambda: {"pilomar": {"guiding": {"enabled": True}}}
+        ends = time.time() + 1100
+        a = g.adapter
+        a.current_target = lambda: {"name": "x", "ra_deg": 10.0, "dec_deg": 40.0}
+        a.session_folder = lambda: None
+        a.set_pilomar_drift_tracking = lambda on: True
+        a.set_plan_ahead = lambda s, d: (1200, True)
+        a.planned_until = lambda: ends
+        g.start(new_run=False)
+        self.assertEqual(g.planned_to, ends)
 
 
 class JumpTest(RateTest):
