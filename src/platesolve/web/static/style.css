@@ -233,6 +233,8 @@ html.night .stop { color: var(--sky); }
 .ask-form { display: flex; gap: .4rem; margin-top: .6rem; }
 .ask-form input { flex: 1; min-width: 0; background: var(--sky); border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .7rem; color: var(--ink); }
 .ask-enter { width: 100%; margin-top: .6rem; text-align: center; color: var(--ink-2); }
+.ask-link { display: block; width: auto; margin: .5rem auto 0; padding: .5rem .8rem; background: none; border: 0; font-size: .85rem; text-decoration: underline; }
+.ask-link[hidden] { display: none; }
 /* Five tabs: on phones the tabs get their own scrolling row under the name and Night. */
 @media (max-width: 560px) {
   .bar { flex-wrap: wrap; }

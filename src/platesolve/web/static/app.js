@@ -586,6 +586,9 @@ function renderAsk(st) {
   $("ask-form").hidden = ask.kind !== "text";
   $("ask-enter").hidden = ask.kind !== "text";
   $("ask-tools").hidden = !!set;  // Everything Pi-lomar printed for these is in the box already.
+  // A list or a typed answer often needs what Pi-lomar printed above it; a Yes/No hardly ever, so just a small link.
+  $("ask-tools").classList.toggle("ask-link", ask.kind === "yn");
+  setText("ask-tools", ask.kind === "yn" ? "Show details" : "See Pi-lomar's output in Tools");
   if (ask.kind === "go") setText("ask-start", ask.label);
   setText("ask-enter", ask.optional ? "Leave it as it is" : "Press Enter without typing");
   $("ask-cancel").dataset.quits = ask.quits ? "1" : "";
