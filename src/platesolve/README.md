@@ -41,6 +41,10 @@ Plate-solve pictures use Pi-lomar's camera with their own exposure, separate fro
 
 Other focal lengths use the nearest one. Long lenses get more gain rather than longer exposures, because Pi-lomar doesn't track while it waits at the menu: 2 s keeps star trails under about 5 pixels on the 50mm. Settings and status shows what's in use; change it in the settings file (`capture.exposure_s` / `capture.gain` for every lens, or `capture.by_lens`). With Pi-lomar's camera disabled, Pi-lomar draws a simulated star field instead, so everything can be tried indoors.
 
+## Dark frames
+
+Dark frames are saved as raw `.dng` files only, since stacking doesn't use their jpgs. The jpg is kept if raw files are switched off or the `.dng` didn't save. Darks are counted on the Pictures tab but have no thumbnails.
+
 ## Keep centred: plate-solve guiding
 
 Off by default. Switch it on with Plate solve tools → Settings and status → `k`, or the tick box on the web page's Observe tab (it starts or stops straight away during an observation).

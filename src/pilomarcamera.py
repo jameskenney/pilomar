@@ -941,6 +941,23 @@ class astrocamera():
         self.Log("astrocamera.ModeChange(): Mode " + str(self.Sensor.Mode) + " selected.",terminal=False)
         self.PixelFoV() # Calculate field of view of an individual pixel (very approximate).
 
+    def DropDarkJpg(self,jpgname):
+        """ Dark frames are only used as raw files, so delete the .jpg that the camera always makes beside the .dng.
+            The .jpg is kept if raw files are switched off, or if the .dng is missing or empty: never lose the only copy.
+            Returns True if the .jpg was deleted. """
+        dngname = os.path.splitext(jpgname)[0] + '.dng'
+        try:
+            if not self.CameraSaveDng or not os.path.exists(jpgname): return False
+            if not os.path.exists(dngname) or os.path.getsize(dngname) == 0:
+                self.Log("astrocamera.DropDarkJpg(): No raw file for",jpgname,"so the .jpg is kept.",level='warning',terminal=False)
+                return False
+            os.remove(jpgname)
+            if self.Lastjpg == jpgname: self.Lastjpg = None # Clear the saved filename.
+            return True
+        except OSError as e:
+            self.Log("astrocamera.DropDarkJpg(): Could not delete",jpgname,":",e,level='warning',terminal=False)
+            return False
+
     def CleanupLastjpg(self):
         """ Call this to delete the disc copy of the last jpg file that was generated.
             It also clears the reference to the file that has been deleted. """
@@ -1266,6 +1283,7 @@ class astrocamera():
                     fitsname = outputfile.replace('.jpg','.fits') # Construct the .fits filename we expect.
                     self.Log("astrocamera.CaptureSetFull(): FITS file should have been generated too.",terminal=False)
                     if self.CameraWindow != None: self.CameraWindow.Print(self.NowHMS() + " " + fitsname.split('/')[-1]) # Just the dng filename.
+            if imty == 'dark' and not tempfile: self.DropDarkJpg(outputfile) # Stacking only uses the raw file of a dark.
             if tempfile: # Delete the temporary file.
                 self.Log("astrocamera.CaptureSetFull(): Remove temporary outputfile",outputfile,terminal=False)
                 cmd = 'rm ' + outputfile

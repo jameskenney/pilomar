@@ -373,10 +373,12 @@ class _Handler(BaseHTTPRequestHandler):
             folders = {}
             newest = 0.0
             for d in sorted(p for p in session.iterdir() if p.is_dir()):
-                jpgs = [f for f in d.glob("*.jpg") if ".solution." not in f.name]
-                if jpgs:
-                    folders[d.name] = len(jpgs)
-                    newest = max(newest, max(f.stat().st_mtime for f in jpgs))
+                files = [f for f in d.glob("*.jpg") if ".solution." not in f.name]
+                if d.name == "dark":     # Darks are saved as raw files only: count those too, each frame once.
+                    files += list(d.glob("*.dng"))
+                if files:
+                    folders[d.name] = len({f.stem for f in files})
+                    newest = max(newest, max(f.stat().st_mtime for f in files))
             if folders:
                 out.append({"campaign": session.parent.name.removeprefix("campaign_"),
                             "session": session.name.removeprefix("session_"),
