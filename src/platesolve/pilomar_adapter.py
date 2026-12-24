@@ -360,6 +360,20 @@ class PilomarAdapter:
         self.log("platesolve: Pi-lomar drift tracking", "on" if on else "paused")
         return old
 
+    def set_plan_ahead(self, seconds: float, dynamic: bool) -> tuple[float, bool]:
+        """How far ahead ObsSession.CheckTrajectory() plans the motors' moves (Parameters.TrajectoryWindow), and
+        whether the pieces may be stretched (UseDynamicTrajectoryPeriods). Returns the old values."""
+        p = self._g("Parameters")
+        old = (p.TrajectoryWindow, bool(p.UseDynamicTrajectoryPeriods))
+        p.TrajectoryWindow, p.UseDynamicTrajectoryPeriods = seconds, bool(dynamic)
+        self.log("platesolve: motor moves planned", seconds, "s ahead", "(stretched pieces)" if dynamic else "")
+        return old
+
+    def planned_until(self) -> float | None:
+        """Epoch seconds up to which the microcontroller already has moves (the later of the two motors)."""
+        ends = [m.TrajectoryValidUntil for m in self._g("MotorControls") if getattr(m, "TrajectoryValidUntil", None)]
+        return max((e if e.tzinfo else e.replace(tzinfo=timezone.utc)).timestamp() for e in ends) if ends else None
+
     def observation_running(self) -> bool:
         """Pi-lomar creates ObservationRunningFile while Begin observation runs, and removes it afterwards."""
         stamp = self._flag_stamp()

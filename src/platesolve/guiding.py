@@ -53,6 +53,17 @@ short_tune_pct.
 A fast steady drift isn't a jump: until a drift rate has been fitted, the limit allows for drift up to
 rate_max_deg_per_h, and two similar small steps in a row mean the drift has changed, so the fit starts again.
 
+Moves are planned ahead (21 Dec M39, 23 Dec M31): Pi-lomar sends the microcontroller its tracking moves
+TrajectoryWindow (20 minutes) ahead. A new learned speed only went into moves not sent yet, so it reached
+the motors 20 minutes late, while guiding counted it at once. It saw no effect, pushed harder, and the speed
+ran away to -4 deg/h; then the planned moves with those speeds arrived with a step of 0.5-0.8 deg where they
+joined the older ones. So now:
+- while guiding runs, moves are planned only plan_ahead_s ahead, in fixed one-minute pieces (both of Pi-lomar's
+  settings are put back when the observation ends);
+- a new speed starts where the moves already sent end (planned_to), and until then the old speed is counted.
+  The planned path never has a step in it, and guiding counts just what the motors were really told.
+A big error is also confirmed axis by axis, so that one unsteady axis can't hold up the correction of the other.
+
 Every solve is written to guide_log.csv in the session folder, beside light/ and dark/.
 """
 
@@ -91,6 +102,7 @@ DEFAULTS = {
     "rate_smooth": 0.7,      # Share of the newly fitted rate taken each time.
     "rate_max_deg_per_h": 4.0,
     "rate_max_offset_deg": 3.0,  # The most the rate may add with no new solve to confirm it.
+    "plan_ahead_s": 150,     # While guiding, plan the motors' moves only this far ahead (Pi-lomar's own: 1200).
     "jump_deg": 0.06,        # A step this big between solves (either axis) is a jump, not drift.
     "short_tune_pct": 50.0,  # Warn when a Tune of at least 0.05 deg moved the camera less than this share.
 }
@@ -126,17 +138,25 @@ def decide(err_az: float, err_alt: float, sep: float, alt: float, scale_arcsec: 
         return None, f"target above {MAX_ALT_DEG:g} deg: not guiding", None
     if sep > float(g["max_deg"]):
         return None, f"off by {sep:.3f} deg, more than max_deg {g['max_deg']}: not corrected", None
+    errs = (err_az * math.cos(math.radians(alt)), err_alt)   # On the sky.
+    use, big = (True, True), None
     if sep > float(g["confirm_deg"]):
-        if previous_big is None or math.hypot(err_az * math.cos(math.radians(alt)) - previous_big[0],
-                                              err_alt - previous_big[1]) > 0.1:
-            return None, f"off by {sep:.3f} deg: waiting for the next solve to confirm", (
-                err_az * math.cos(math.radians(alt)), err_alt)
+        # Each axis on its own: one that keeps moving mustn't hold up the correction of the other.
+        agree = [previous_big is not None and abs(e - p) <= 0.1 for e, p in zip(errs, previous_big or (0.0, 0.0))]
+        large = [abs(e) > float(g["confirm_deg"]) / math.sqrt(2) for e in errs]
+        if not any(a and b for a, b in zip(agree, large)):
+            return None, f"off by {sep:.3f} deg: waiting for the next solve to confirm", errs
+        use = tuple(a or not b for a, b in zip(agree, large))
+        if not all(use):
+            big = errs
     floor = float(g["min_px"]) * scale_arcsec / 3600.0
     gain = float(g["gain"])
-    c_az = err_az * gain if abs(err_az * math.cos(math.radians(alt))) >= floor else 0.0
-    c_alt = err_alt * gain if abs(err_alt) >= floor else 0.0
+    c_az = err_az * gain if use[0] and abs(errs[0]) >= floor else 0.0
+    c_alt = err_alt * gain if use[1] and abs(errs[1]) >= floor else 0.0
     if c_az == 0.0 and c_alt == 0.0:
-        return None, "within min_px: no correction", None
+        return None, "within min_px: no correction", big
+    if big is not None:
+        return (c_az, c_alt), f"correct {'azimuth' if use[0] else 'altitude'}; the other axis waits to be confirmed", big
     return (c_az, c_alt), "correct", None
 
 
@@ -173,6 +193,7 @@ class Guider:
         self.next_solve = 0.0         # time.monotonic() when the next solve may start.
         self.previous_big = None
         self.saved_use_tracking = None
+        self.saved_plan = None        # Pi-lomar's own planning settings while ours are in use.
         self.solves = self.failed = self.corrections = 0
         self.total_az = self.total_alt = 0.0
         self.last: dict | None = None
@@ -183,6 +204,8 @@ class Guider:
             self.rate = (0.0, 0.0)        # Drift rate fed into the trajectory, deg/s (az, alt).
             self.rate_t0 = None           # Epoch seconds when that rate began...
             self.rate_base = (0.0, 0.0)   # ...and the offset reached by then.
+            self.earlier = []             # Speeds before that, still in moves already sent: (began, base, rate).
+            self.planned_to = 0.0         # Epoch seconds: the motors' moves have been worked out up to here.
             self.coasting = False         # Switched off mid-observation: no solves, but keep the learned speed.
         self.frame_totals = (0.0, 0.0)  # Tunes made before the frame being solved.
         self.prev_totals = (0.0, 0.0)   # ...and before the frame of the last solve that worked.
@@ -224,6 +247,15 @@ class Guider:
                     self.saved_use_tracking = self.adapter.set_pilomar_drift_tracking(False)
                 except Exception as e:
                     self.log("platesolve: guiding couldn't pause Pi-lomar's drift tracker:", e, level="warning")
+            try:
+                self.saved_plan = self.adapter.set_plan_ahead(float(guide_settings(self.get_cfg())["plan_ahead_s"]), False)
+            except Exception as e:
+                self.log("platesolve: guiding couldn't shorten Pi-lomar's move planning:", e, level="warning")
+            if not new_run and not self.coasting:   # Moves were sent before guiding came on: they can't be changed.
+                try:
+                    self.planned_to = max(self.planned_to, self.adapter.planned_until() or 0.0)
+                except Exception:
+                    pass
             self.active = True
             self.coasting = False
         self.log(f"platesolve: guiding on for {self.target[0]} (RA {self.target[1]:.4f}, Dec {self.target[2]:.4f});"
@@ -239,6 +271,12 @@ class Guider:
             self.coasting = coast and self.rate_t0 is not None
             self.pending = None
             saved, self.saved_use_tracking = self.saved_use_tracking, None
+            plan, self.saved_plan = self.saved_plan, None
+        if plan is not None:
+            try:
+                self.adapter.set_plan_ahead(*plan)
+            except Exception as e:
+                self.log("platesolve: guiding couldn't restore Pi-lomar's move planning:", e, level="warning")
         if saved is not None:
             try:
                 self.adapter.set_pilomar_drift_tracking(saved)
@@ -377,11 +415,22 @@ class Guider:
                 return 0.0, 0.0
             return self._offset(t)
 
+    def planned_offset(self, t: float) -> tuple[float, float]:
+        """offset_at() for a move being worked out now: remember how far ahead the motors have been told."""
+        with self._lock:
+            self.planned_to = max(self.planned_to, t)
+            return (0.0, 0.0) if self.rate_t0 is None else self._offset(t)
+
     def _offset(self, t: float) -> tuple[float, float]:
         """offset_at() with the lock already held. Since the last solve, at most rate_max_offset_deg is added."""
         lim = float(guide_settings(self.get_cfg())["rate_max_offset_deg"])
-        dt = t - self.rate_t0
-        return tuple(b + max(-lim, min(lim, r * dt)) for b, r in zip(self.rate_base, self.rate))
+        began, base, rate = self.rate_t0, self.rate_base, self.rate
+        for e in reversed(self.earlier):      # Before the newest speed began, the one before it counts.
+            if t >= began:
+                break
+            began, base, rate = e
+        dt = max(0.0, t - began)
+        return tuple(b + max(-lim, min(lim, r * dt)) for b, r in zip(base, rate))
 
     def _update_rate(self, when: datetime, need_az: float, need_alt: float, alt: float, g: dict) -> str:
         if not g.get("rate_correction", True) or alt > MAX_ALT_DEG:
@@ -448,8 +497,15 @@ class Guider:
         with self._lock:
             new = tuple(max(-cap, min(cap, r + k * (f - r))) for r, f in zip(self.rate, fit))
             now = time.time()
-            base = (0.0, 0.0) if self.rate_t0 is None else self._offset(now)
-            self.rate_base, self.rate_t0, self.rate = base, now, new
+            # The new speed starts where the moves already sent end, so the path has no step in it.
+            begins = max(now, self.planned_to)
+            base = (0.0, 0.0) if self.rate_t0 is None else self._offset(begins)
+            if self.rate_t0 is not None:
+                if begins > self.rate_t0:
+                    self.earlier.append((self.rate_t0, self.rate_base, self.rate))
+                self.earlier = [e for i, e in enumerate(self.earlier)      # Keep those that a recent frame may need.
+                                if i + 1 >= len(self.earlier) or self.earlier[i + 1][0] > t - 600]
+            self.rate_base, self.rate_t0, self.rate = base, begins, new
             self.fit, self.fitted = (fit[0], fit[1]), True
         notes.append(f"drift rate az {new[0] * 3600:+.3f} alt {new[1] * 3600:+.3f} deg/h")
         return "; ".join(notes)
@@ -476,7 +532,7 @@ class Guider:
 
     def rate_target(self, targetobj):
         """What ExtendTrajectory should ask for angles: the target moved by the drift-rate offset while guiding."""
-        if not (self.active or self.coasting) or self.rate_t0 is None or targetobj is None:
+        if not (self.active or self.coasting) or targetobj is None:
             return targetobj
         try:
             if targetobj.IsFixedPoint():
@@ -577,7 +633,7 @@ class _RateTracked:
         az, alt = self._obj.AzAltDegrees(time=time, updatespeed=updatespeed)
         try:
             t = time.utc_datetime().timestamp() if time is not None else datetime.now(timezone.utc).timestamp()
-            d_az, d_alt = self._guider.offset_at(t)
+            d_az, d_alt = self._guider.planned_offset(t)
         except Exception as e:  # Never break tracking.
             self._guider.log("platesolve: guiding rate error, using Pi-lomar's angles:", e, level="warning")
             return az, alt
