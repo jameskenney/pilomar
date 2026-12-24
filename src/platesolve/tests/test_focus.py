@@ -1,5 +1,4 @@
 """Live focus meter: star width measurement, the meter's state, the service loop, the menu and the web page."""
-import json
 import math
 import sys
 import tempfile
@@ -16,7 +15,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from platesolve import focus as fm  # noqa: E402
-from platesolve.tests.test_web_and_gps import WebTest  # noqa: E402
 from platesolve.tests.test_adapter_and_service import Base  # noqa: E402
 
 FWHM = 2.3548
@@ -79,26 +77,6 @@ class MeasureTest(unittest.TestCase):
         r = fm.measure(stars)
         self.assertAlmostEqual(r.width_px, FWHM * 2.0, delta=0.15 * FWHM * 2.0)
 
-    def test_star_crop_is_a_jpeg(self):
-        img = field(2.0)
-        r = fm.measure(img)
-        data = fm.star_crop(img, r.stars[0])
-        self.assertTrue(data.startswith(b"\xff\xd8"))
-
-
-    def test_live_picture_keeps_sharp_stars_visible(self):
-        import cv2
-        img = field(1.2, size=(600, 900))
-        r = fm.measure(img)
-        data = fm.frame_preview(img, r)
-        self.assertTrue(data.startswith(b"\xff\xd8"))
-        small = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        self.assertEqual(small.shape[:2], (200, 300))        # A third of the size.
-        # Shrinking keeps each star's brightest pixel, so stars stay bright points on a dark sky.
-        self.assertGreater(int(small.max()), 200)
-        self.assertLess(float(np.median(small)), 40)
-        self.assertTrue(fm.frame_preview(img).startswith(b"\xff\xd8"))   # Works without a reading too.
-
     def test_fuzzy_patches_are_not_measured_as_stars(self):
         img = field(1.5, n=30).astype(np.float32)
         ys, xs = np.mgrid[0:600, 0:800]
@@ -109,12 +87,6 @@ class MeasureTest(unittest.TestCase):
         r = fm.measure(img)
         self.assertLess(r.width_px, 6.0)                 # Stars of sigma 1.5: about 3.5 px wide.
         self.assertTrue(all(s.width_px < 10 for s in r.stars))
-
-    def test_crop_at_any_spot(self):
-        img = field(2.0)
-        for x, y in ((0, 0), (400, 300), (799, 599)):        # Corners are padded, not an error.
-            self.assertTrue(fm.crop_at(img, x, y, 64, 4).startswith(b"\xff\xd8"))
-
 
 class HaloTest(unittest.TestCase):
     """135mm with the IR filter removed (19 Dec): a sharp core inside a soft infrared disc."""
@@ -310,7 +282,6 @@ class ServiceFocusTest(Base):
         self.assertEqual(st["best_n"], 4)
         self.assertAlmostEqual(st["best_px"], FWHM * 1.4, delta=0.5)
         self.assertEqual(len(seen), 6)
-        self.assertIn("focus", self.service.status())
 
     def test_refuses_during_an_observation(self):
         Path(self.g["ObservationRunningFile"]).write_text("running")
@@ -337,44 +308,10 @@ class ServiceFocusTest(Base):
         self.assertEqual([o["label"] for o in options.values()][6], "Live focus meter")
 
 
-class WebFocusTest(WebTest):
-    def test_focus_runs_from_the_page_and_stops(self):
-        cam = FakeStream([2.0] * 1000)
-        with mock.patch.object(fm, "open_camera", return_value=(cam, "")):
-            code, body = self.post("focus")
-            self.assertEqual(code, 202, body)
-            for _ in range(100):
-                st = json.loads(self.get("/api/status")[2])
-                if st.get("focus", {}).get("n", 0) >= 2:
-                    break
-                time.sleep(0.05)
-            self.assertTrue(st["focus"]["running"])
-            self.assertGreater(st["focus"]["width_px"], 3)
-            code, headers, data = self.get("/focus-star.jpg")
-            self.assertEqual(code, 200)
-            self.assertEqual(headers["Content-Type"], "image/jpeg")
-            self.assertTrue(st["focus"]["frame"])
-            code, headers, data = self.get("/focus-frame.jpg")
-            self.assertEqual((code, headers["Content-Type"]), (200, "image/jpeg"))
-            self.assertTrue(data.startswith(b"\xff\xd8"))
-            code, headers, data = self.get("/focus-zoom.jpg?x=0.25&y=0.75")
-            self.assertEqual((code, headers["Content-Type"]), (200, "image/jpeg"))
-            self.assertEqual(self.get("/focus-zoom.jpg?x=left&y=1")[0], 400)
-            self.assertEqual(self.post("stop")[0], 200)
-            self.assertTrue(self.service.jobs.wait(10))
-        self.assertTrue(cam.closed)
-        st = json.loads(self.get("/api/status")[2])
-        self.assertFalse(st["focus"]["running"])
-        code, _, page = self.get("/")
-        self.assertIn(b'id="view-focus"', page)
-        self.assertIn(b'id="f-frame"', page)
-        self.assertEqual(self.get("/focus-frame.jpg")[0], 200)   # The last picture stays after Stop.
-
-
 def load_tests(loader, tests, pattern):
-    """Only this module's own tests: WebFocusTest borrows WebTest's set-up, not its tests."""
+    """Only this module's own tests: ServiceFocusTest borrows Base's set-up, not its tests."""
     suite = unittest.TestSuite()
-    for cls in (MeasureTest, MeterTest, ServiceFocusTest, WebFocusTest):
+    for cls in (MeasureTest, MeterTest, ServiceFocusTest):
         for name in loader.getTestCaseNames(cls):
             if name in cls.__dict__:
                 suite.addTest(cls(name))

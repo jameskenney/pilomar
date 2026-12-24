@@ -37,7 +37,7 @@ STATIC = Path(__file__).parent / "static"
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 FONT_FILES = {"Asap-Regular.ttf", "Asap-Medium.ttf", "Asap-SemiBold.ttf", "Asap-Bold.ttf"}
 MAX_BODY = 16 * 1024
-SETTINGS_ACTIONS = {"guiding", "auto-centre", "focus-step"}  # Move nothing: allowed while something is running.
+SETTINGS_ACTIONS = {"guiding", "auto-centre", "focus-zoom"}  # Move nothing: allowed while something is running.
 OBSERVATION_KEYS = {"p": "preview picture", "t": "drift tracking on/off", "+": "longer exposure",
                     "-": "shorter exposure"}
 
@@ -98,8 +98,8 @@ class WebServer:
             "align": ("Startup alignment", lambda b: ("job", s.align, {
                 "min_alt": float(b.get("min_alt", 30)), "session_complete": bool(b.get("session_complete"))}), True),
             "backlash": ("Measure gear slack", lambda b: ("job", s.backlash, {}), True),
-            "focus": ("Focus meter", lambda b: ("job", s.focus_live, {}), False),  # Doesn't move anything.
-            "focus-step": (None, lambda b: s.focus_step(_text(b, "turned")), False),
+            "focus": ("Focus", lambda b: ("job", s.live_view, {}), False),  # Doesn't move anything.
+            "focus-zoom": (None, lambda b: s.focus_zoom(_num(b, "x"), _num(b, "y")), False),
             # The web app: Pi-lomar's own options, their questions answered on the page (remote_io.py).
             "session": ("Session settings", lambda b: ("job", s.apply_session, {
                 "exposure_s": _num(b, "exposure_s"), "gain": _num(b, "gain"), "batch_size": _num(b, "batch_size", int),
@@ -244,38 +244,10 @@ class _Handler(BaseHTTPRequestHandler):
                 elif path == "/view":
                     p = self._view_copy(p)
                 return self._file(p, IMAGE_TYPES.get(p.suffix.lower()), cache="max-age=3600")
-            if path == "/focus-star.jpg":
-                meter = s.focus_meter
-                if meter is None or not meter.crop:
-                    return self._error(404, "no star measured yet")
-                return self._send(200, meter.crop, "image/jpeg", "no-store")
-            if path in ("/focus-now.jpg", "/focus-best.jpg"):   # The same star now and at its sharpest.
-                meter = s.focus_meter
-                now, best = (meter.now_patch, meter.best_patch) if meter is not None else (None, None)
-                if now is None or best is None:
-                    return self._error(404, "no star measured yet")
-                from .. import focus as fm
-                return self._send(200, fm.patch_jpeg(now if path == "/focus-now.jpg" else best, best),
-                                  "image/jpeg", "no-store")
-            if path == "/focus-frame.jpg":
-                meter = s.focus_meter
-                if meter is None or not meter.frame:
+            if path == "/focus.jpg":
+                if s.live is None or not s.live.jpeg:
                     return self._error(404, "no picture yet")
-                return self._send(200, meter.frame, "image/jpeg", "no-store")
-            if path == "/focus-zoom.jpg":
-                # Any spot of the latest focus picture, enlarged: x and y are fractions of its width and height.
-                meter = s.focus_meter
-                image = None if meter is None else meter.image
-                if image is None:
-                    return self._error(404, "no picture yet")
-                try:
-                    fx = min(max(float(q.get("x", ["0.5"])[0]), 0.0), 1.0)
-                    fy = min(max(float(q.get("y", ["0.5"])[0]), 0.0), 1.0)
-                except ValueError:
-                    return self._error(400, "x and y must be numbers")
-                from .. import focus as fm
-                h, w = image.shape[:2]
-                return self._send(200, fm.crop_at(image, fx * w, fy * h, 64, 4), "image/jpeg", "no-store")
+                return self._send(200, s.live.jpeg, "image/jpeg", "no-store")
             if path == "/solution-picture":
                 ls = s.last_solution or {}
                 p = Path(ls.get("annotated") or ls.get("image") or "")
